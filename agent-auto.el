@@ -1010,10 +1010,10 @@ place of nil.  Nothing is asked when every plan is nil.  See
   "Return what the user reads before approving PLANS.
 See `agent-auto--approve'."
   (concat
-   "Nobody will be watching: each session below is given exactly the text\n"
-   "between the lines, then works unattended.  A new session's brief also\n"
-   "holds your `agent-auto-instructions' and `agent-auto-decision-instructions',\n"
-   "unless it is given this text only.\n"
+   "Each session below is given exactly the text between the lines.\n"
+   "A new session's brief also holds your `agent-auto-instructions'\n"
+   "and `agent-auto-decision-instructions', unless it is given this\n"
+   "text only.\n"
    "Approve only text you have read: any change voids the approval.\n"
    (mapconcat
     (lambda (plan)
@@ -1040,7 +1040,7 @@ Return non-nil when the user says yes."
               (insert text))
             (goto-char (point-min)))
           (pop-to-buffer buffer)
-          (y-or-n-p (format "Give %s exactly this text, unattended? "
+          (y-or-n-p (format "Give %s exactly this text? "
                             (if (= count 1)
                                 "this session"
                               (format "these %d sessions" count)))))
@@ -2219,7 +2219,7 @@ directory, or cannot be had at once; the task is then not started; see
                    (context (agent-auto--context-now))
                    (directory (plist-get context :directory)))
          (list :title (substring-no-properties (org-get-heading t t t t))
-               :how "a new session, out of sight, given this text only"
+               :how "a new session, given this text only"
                :directory directory
                :text (or (plist-get context :payload) "")))))))
 
