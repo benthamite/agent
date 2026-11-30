@@ -1056,7 +1056,10 @@ identity from the session id Claude Code hands them. For each session id a
 buffer runs, the backend keeps an owner file in ~agent-claude-status-directory~
 (=<sha256 of the id>.owner=: the buffer's UUID and the name its CLI was started
 under), written when the status line first reports the id and, for a buffer
-that attaches to a background session, as soon as it attaches. The hook and
+that resumes a session or attaches to a background one, as soon as it starts:
+an Emacs that exits leaves its owner files behind, and a resumed session keeps
+its id, so its status would otherwise go to the buffer that ran it before. The
+hook and
 status line scripts report as the owner of the session their payload names;
 =bin/agent-status= and =bin/agent-send= go by =CLAUDE_CODE_SESSION_ID=. The
 environment decides only for a session id no buffer has recorded, and a hook

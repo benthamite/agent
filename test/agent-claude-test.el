@@ -2322,6 +2322,47 @@ session's own process does not carry the buffer's environment."
       (kill-buffer buffer)
       (delete-directory agent-claude-status-directory t))))
 
+(ert-deftest agent-claude-test-start-session-records-a-resumed-session ()
+  "A resumed session takes its owner file from the buffer that ran it before.
+An Emacs that exits leaves its owner files behind, and the status line
+script reports as the owner on file, so the new buffer would never read
+its status.  A fork gets a new id and leaves the file alone."
+  (let ((buffer (generate-new-buffer " *claude-test-session*"))
+        (agent-claude-status-directory (make-temp-file "claude-status" t)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-account-sync) #'ignore)
+                  ((symbol-function 'agent-claude--background-attach-id)
+                   #'ignore)
+                  ((symbol-function 'agent-claude-cli-conversation-session)
+                   #'identity)
+                  ((symbol-function 'claude-code--start)
+                   (lambda (&rest _)
+                     (with-current-buffer buffer
+                       (setq agent-claude--status-uuid "new-uuid"))
+                     buffer)))
+          (dolist (id '("resumed" "forked"))
+            (with-temp-buffer
+              (setq agent-claude--status-uuid "old-uuid")
+              (agent-claude--write-owner (current-buffer) id)))
+          (agent-start-session (agent-session-create :backend 'claude-code
+                                                     :directory "/tmp/project/")
+                               :resume-id "forked" :fork t)
+          (should (string-prefix-p "old-uuid\n"
+                                   (agent-claude-test--owner "forked")))
+          (agent-start-session (agent-session-create :backend 'claude-code
+                                                     :directory "/tmp/project/")
+                               :resume-id "resumed")
+          (should (equal (agent-claude-test--owner "resumed")
+                         (format "new-uuid\n%s\n" (buffer-name buffer))))
+          (agent-claude-test--run-hook "etc/claude-code-statusline.sh"
+                                       "{\"session_id\":\"resumed\"}")
+          (should (equal (with-current-buffer buffer
+                           (plist-get (agent-claude--parse-status-file)
+                                      :session_id))
+                         "resumed")))
+      (kill-buffer buffer)
+      (delete-directory agent-claude-status-directory t))))
+
 ;;;; Resuming a session with no conversation
 
 (defun agent-claude-test--resume-switches (id live &rest options)

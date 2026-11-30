@@ -987,8 +987,8 @@ its environment, so its hooks would otherwise report as the session."
 
 (defun agent-claude--record-session-id (buffer session-id)
   "Write SESSION-ID, which BUFFER runs, to its session-id and owner files.
-SESSION-ID is the id BUFFER's status line reports, or the id of the
-background session BUFFER attached to.  Write only when it changed, as
+SESSION-ID is the id BUFFER's status line reports, or the id BUFFER
+resumed or attached to.  Write only when it changed, as
 after `/clear', and then delete the owner file of the id BUFFER ran
 before.  If the write fails, delete the session-id file so the hooks
 accept every payload, as before the file existed."
@@ -2356,7 +2356,11 @@ A resume without FORK of a session that is still running in the
 background attaches to it instead, since the CLI refuses to resume a
 live session; INITIAL-PROMPT is then not sent.  Otherwise, a RESUME-ID
 whose transcript records no messages resumes the session it continued,
-which holds the conversation.  SESSION then carries that id."
+which holds the conversation.  SESSION then carries that id.
+
+A resume without FORK keeps its session id, so the buffer is recorded
+as that id's owner at once: an owner file left by an Emacs that has
+since exited would otherwise send the session's status elsewhere."
   (setf (agent-session-directory session)
         (agent--session-source-directory
          (or (agent-session-directory session) (claude-code--directory))))
@@ -2380,7 +2384,7 @@ which holds the conversation.  SESSION then carries that id."
                     switches))))
     (when (and attach-id initial-prompt)
       (message "Attached to running session %s; prompt not sent" attach-id))
-    (when attach-id
+    (when (and resume-id (not fork))
       (agent-claude--record-session-id buffer resume-id))
     (agent--set-session buffer session)
     buffer))
