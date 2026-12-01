@@ -2356,9 +2356,9 @@ the tab bar is re-rendered only when a count changed.")
   "Non-nil when `agent-tab-bar-mode' added `tab-bar-format-align-right'.")
 
 (defconst agent--tab-bar-states
-  '((busy . "busy")
+  '((waiting . "waiting")
     (background-waiting . "waiting with background work")
-    (waiting . "waiting")
+    (busy . "busy")
     (unknown . "in an unknown state")
     (snoozed . "snoozed"))
   "What the tab bar counts, each a cons (STATE . DESCRIPTION).
@@ -2370,9 +2370,9 @@ order.")
 (define-minor-mode agent-tab-bar-mode
   "Show in the tab bar how many AI sessions are in each state.
 Three counts are shown, each in the face `agent-select-session' gives
-that state: sessions working on a turn in `agent-busy', sessions
+that state: sessions waiting for input in `agent-waiting', sessions
 waiting while background work runs in `agent-waiting-with-background',
-and sessions waiting for input in `agent-waiting'.  A fourth, in
+and sessions working on a turn in `agent-busy'.  A fourth, in
 `agent-unknown', counts sessions never observed and is shown only when
 there are some.  The last, in `agent-snoozed', counts the snoozed
 sessions, which are left out of the other counts whatever their state.

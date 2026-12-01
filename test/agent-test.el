@@ -756,12 +756,12 @@ is white."
     (with-current-buffer a
       (setq-local agent--session-state 'awaiting-input))
     (let ((label (agent-test--tab-bar-label)))
-      (should (equal (substring-no-properties label) " 0 0 1 1 0 "))
+      (should (equal (substring-no-properties label) " 1 0 0 1 0 "))
       (should (equal (mapcar (lambda (position)
                                (get-text-property position 'face label))
                              '(1 3 5 7 9))
-                     '(agent-busy agent-waiting-with-background
-                       agent-waiting agent-unknown agent-snoozed))))
+                     '(agent-waiting agent-waiting-with-background
+                       agent-busy agent-unknown agent-snoozed))))
     (with-current-buffer b
       (setq-local agent--session-state 'running))
     (should (equal (substring-no-properties (agent-test--tab-bar-label))
@@ -780,7 +780,7 @@ is white."
         (setq-local agent--session-state 'awaiting-input)))
     (agent-toggle-snooze a)
     (should (equal (substring-no-properties (agent-test--tab-bar-label))
-                   " 0 0 1 1 "))
+                   " 1 0 0 1 "))
     (agent-toggle-snooze b)
     (let ((agent-hide-snoozed-sessions t))
       (should (equal (substring-no-properties (agent-test--tab-bar-label))
