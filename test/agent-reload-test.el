@@ -68,8 +68,6 @@
     (codex-process-environment-functions agent-codex-account-env)
     (codex-process-environment-functions agent-codex--sync-theme-before-start)
     (codex-command-submitted-hook agent-codex--note-submission)
-    (window-selection-change-functions agent--tab-bar-selection-changed)
-    (window-buffer-change-functions agent--tab-bar-selection-changed)
     (agent-session-event-functions agent-auto--on-event)
     (agent-session-id-functions agent-auto--on-id)
     (agent-before-delivery-functions agent-auto--confirm-delivery)

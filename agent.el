@@ -1030,7 +1030,7 @@ that function is available."
   :group 'agent)
 
 (defcustom agent-hide-snoozed-sessions t
-  "When non-nil, leave snoozed sessions out of the switcher and tab bar.
+  "When non-nil, leave snoozed sessions out of the switcher.
 A hidden session keeps its key and its buffer, and unsnoozing it brings
 it back.  Toggled by `-z' in `agent-menu'."
   :type 'boolean
@@ -1105,7 +1105,7 @@ annotation."
   "Seconds between checks for session changes by `agent-tab-bar-mode'.
 Some states, such as background work, are read from files or the
 terminal and announce no event, so the tab bar is re-rendered whenever a check
-finds that a session changed name, state, or snooze status."
+finds that the number of sessions in a state changed."
   :type 'number
   :group 'agent)
 
@@ -1177,22 +1177,6 @@ carries, so annotations stay dim even next to a name colored by
   "Face for a published status that predates the session's latest prompt.
 The agent has not described its current work since that prompt, so the
 status may describe the previous task."
-  :group 'agent)
-
-(defface agent-tab-bar-key
-  '((t :inherit transient-key))
-  "Face for session keys in the tab bar shown by `agent-tab-bar-mode'.
-Inherits the face of keys in the session switcher, so that a session
-reads in the tab bar as it does in the menu."
-  :group 'agent)
-
-(defface agent-current-session
-  '((((class color) (background dark)) :background "gray30")
-    (((class color) (background light)) :background "gray85")
-    (t :inverse-video t))
-  "Face marking the frame's current session in `agent-tab-bar-mode'.
-It lies behind the state faces, so it should set a background and leave
-the foreground to them."
   :group 'agent)
 
 ;;;; State variables
@@ -1684,8 +1668,7 @@ Return NAME itself when no live session answers to it."
 (defvar agent--listing-snoozed nil
   "Non-nil while the switcher builds its view of snoozed sessions.
 `agent--session-listed-p' then admits snoozed sessions only.  Bound by
-`agent--session-switcher-children' from the switcher's scope, so that
-the tab bar, which never runs inside that binding, is unaffected.")
+`agent--session-switcher-children' from the switcher's scope.")
 
 (defun agent--session-switcher-children (_)
   "Build transient suffixes for the session switcher, one per session.
@@ -1762,7 +1745,7 @@ out."
             (agent--sort-specs-by-key snoozed))))
 
 (defun agent--session-listed-p (buffer)
-  "Return non-nil when session BUFFER belongs in the switcher and tab bar.
+  "Return non-nil when session BUFFER belongs in the switcher.
 That is when it is live and not hidden by `agent-hide-snoozed-sessions'.
 While `agent--listing-snoozed' is non-nil, it is when BUFFER is live and
 snoozed."
@@ -2249,16 +2232,16 @@ nothing."
     (fset cmd (lambda () (interactive) (switch-to-buffer buf)))
     spec))
 
-(defun agent--session-face (buffer state &optional background)
+(defun agent--session-face (buffer state)
   "Return the face for session BUFFER in display STATE, or nil for none.
 A snoozed session takes `agent-snoozed' over its state face's color
-faded toward the background of face BACKGROUND, `default' when nil, so
-the result is then a list of faces.  In the switcher's snoozed view,
+faded toward the default background, so the result is then a list of
+faces.  In the switcher's snoozed view,
 where every session listed is snoozed, the state face is used as it is."
   (let ((face (agent--session-state-face state)))
     (if (and (agent-session-snoozed-p buffer)
              (not agent--listing-snoozed))
-        (if-let* ((faded (agent--faded-face face (or background 'default))))
+        (if-let* ((faded (agent--faded-face face 'default)))
             (list 'agent-snoozed faded)
           'agent-snoozed)
       face)))
@@ -2362,10 +2345,9 @@ Sessions with reported background work are distinguished from idle ones."
   "Timer that re-renders the tab bar when a session changes.")
 
 (defvar agent--tab-bar-signature nil
-  "What the sessions segment of the tab bar last showed.
-A cons of `agent--tab-bar-sessions' and `agent--tab-bar-current-buffers'.
-Compared by `agent--tab-bar-refresh' against their current values, so
-that the tab bar is re-rendered only when something visible changed.")
+  "The value of `agent--tab-bar-counts' the tab bar last showed.
+Compared by `agent--tab-bar-refresh' against the current value, so that
+the tab bar is re-rendered only when a count changed.")
 
 (defvar agent--tab-bar-format-successor nil
   "The `tab-bar-format' entry that followed the sessions segment when removed.")
@@ -2373,27 +2355,30 @@ that the tab bar is re-rendered only when something visible changed.")
 (defvar agent--tab-bar-added-align-right nil
   "Non-nil when `agent-tab-bar-mode' added `tab-bar-format-align-right'.")
 
-(defconst agent--tab-bar-hooks
-  '((window-selection-change-functions agent--tab-bar-selection-changed)
-    (window-buffer-change-functions agent--tab-bar-selection-changed))
-  "The hooks of `agent-tab-bar-mode', each a list (HOOK FUNCTION).
-These are the arguments of `add-hook', so the functions go on the global
-value of each hook.")
+(defconst agent--tab-bar-states
+  '((busy . "busy")
+    (background-waiting . "waiting with background work")
+    (waiting . "waiting")
+    (unknown . "in an unknown state")
+    (snoozed . "snoozed"))
+  "What the tab bar counts, each a cons (STATE . DESCRIPTION).
+STATE is a display state, or `snoozed' for the snoozed sessions, which
+are counted apart whatever their state.  The counts are shown in this
+order.")
 
 ;;;###autoload
 (define-minor-mode agent-tab-bar-mode
-  "Show every AI session in the tab bar, colored by its state.
-Sessions appear in the order and with the faces of
-`agent-select-session': `agent-waiting' for a session waiting for
-input, `agent-waiting-with-background' for one waiting while
-background work runs, `agent-busy' for one working on a turn,
-`agent-unknown' for one never observed, and, for a snoozed one,
-`agent-snoozed' over its state color faded toward the tab bar's
-background.
-The session a frame's selected window shows also carries
-`agent-current-session' in that frame.  Clicking a session switches to
-it.  The segment is inserted into `tab-bar-format' before any
-right-aligned entries."
+  "Show in the tab bar how many AI sessions are in each state.
+Three counts are shown, each in the face `agent-select-session' gives
+that state: sessions working on a turn in `agent-busy', sessions
+waiting while background work runs in `agent-waiting-with-background',
+and sessions waiting for input in `agent-waiting'.  A fourth, in
+`agent-unknown', counts sessions never observed and is shown only when
+there are some.  The last, in `agent-snoozed', counts the snoozed
+sessions, which are left out of the other counts whatever their state.
+Nothing is shown while there is no session.  Clicking the counts opens
+`agent-menu', which lists the sessions themselves.  The segment is
+inserted into `tab-bar-format' before any right-aligned entries."
   :global t
   :group 'agent
   (if agent-tab-bar-mode
@@ -2403,23 +2388,18 @@ right-aligned entries."
     (when agent--tab-bar-timer
       (cancel-timer agent--tab-bar-timer)
       (setq agent--tab-bar-timer nil))
-    (pcase-dolist (`(,hook ,function) agent--tab-bar-hooks)
-      (remove-hook hook function))
     (agent--tab-bar-remove-format))
   (setq agent--tab-bar-signature nil)
   (force-mode-line-update t))
 
 (defun agent--tab-bar-install ()
-  "Install the hooks and the timer of `agent-tab-bar-mode', each once.
-The timer replaces any timer already running the refresh.  Calling this
-again changes nothing else, so the end of this file calls it when the
-file is loaded while the mode is on: an Emacs that turned the mode on
-with an older version of the file then has what this version installs,
-without the mode being toggled.  The segment is put into
-`tab-bar-format' only when the mode is turned on, never by loading the
-file."
-  (dolist (arguments agent--tab-bar-hooks)
-    (apply #'add-hook arguments))
+  "Start the refresh timer of `agent-tab-bar-mode'.
+The timer replaces any timer already running the refresh, so the end of
+this file calls this when the file is loaded while the mode is on: an
+Emacs that turned the mode on with an older version of the file then
+runs this version's timer, without the mode being toggled.  The segment
+is put into `tab-bar-format' only when the mode is turned on, never by
+loading the file."
   (cancel-function-timers #'agent--tab-bar-refresh)
   (setq agent--tab-bar-timer
         (run-with-timer agent-tab-bar-refresh-interval
@@ -2457,84 +2437,63 @@ Remember the entry after the segment, for `agent--tab-bar-insert-format'."
     (setq tab-bar-format (delq 'tab-bar-format-align-right tab-bar-format)
           agent--tab-bar-added-align-right nil)))
 
-(defun agent--tab-bar-sessions ()
-  "Return (KEY BUFFER NAME FACE) for each session, in switcher order.
-KEY is the session's switcher key, and FACE its switcher face, or nil
-when it has none."
-  (mapcar (lambda (entry)
-            (let ((buf (cdr entry)))
-              (list (car entry)
-                    buf
-                    (agent-display-name buf)
-                    (agent--session-face
-                     buf (agent-session-display-state buf) 'tab-bar))))
-          (agent--ordered-session-keys)))
+(defun agent--tab-bar-counts ()
+  "Return the number of sessions in each of `agent--tab-bar-states'.
+The result is a list of numbers in the order of that constant.  A
+snoozed session is set aside as not actionable, so it is counted as
+snoozed and not under its state."
+  (let ((counts (mapcar (lambda (state) (cons (car state) 0))
+                        agent--tab-bar-states)))
+    (maphash (lambda (buf _key)
+               (when (buffer-live-p buf)
+                 (when-let* ((cell (assq (if (agent-session-snoozed-p buf)
+                                             'snoozed
+                                           (agent-session-display-state buf))
+                                         counts)))
+                   (setcdr cell (1+ (cdr cell))))))
+             agent--session-keys)
+    (mapcar #'cdr counts)))
 
 (defun agent-tab-bar-format-sessions ()
-  "Return tab-bar items for every AI session, colored by state.
-Each item shows the session's switcher key, in `agent-tab-bar-key',
-before its name, and the session this frame's selected window shows
-carries `agent-current-session' behind those faces.  Redisplay selects
-the frame whose tab bar it renders, so each frame marks its own session.
+  "Return a tab-bar item counting the AI sessions in each state.
+The item shows one number for each of `agent--tab-bar-states', in the
+face of its state, `agent-snoozed' for the snoozed sessions; the count
+of sessions in an unknown state is left out while it is zero.  Invoking
+the item calls `agent-menu'.  Return nil when there is no session.
 For use in `tab-bar-format'; see `agent-tab-bar-mode'."
-  (let ((sessions (agent--tab-bar-sessions))
-        (current (agent--tab-bar-current-buffer)))
-    (setq agent--tab-bar-signature
-          (cons sessions (agent--tab-bar-current-buffers)))
-    (seq-map-indexed
-     (lambda (session index)
-       (pcase-let ((`(,key ,buf ,name ,face) session))
-         (list (intern (format "agent-session-%d" index))
-               'menu-item
-               (agent--tab-bar-label key name face (eq buf current))
-               (lambda () (interactive) (switch-to-buffer buf))
-               :help (format "Switch to %s" name))))
-     sessions)))
-
-(defun agent--tab-bar-label (key name face current)
-  "Return the tab-bar label of a session with KEY, NAME and state FACE.
-With CURRENT non-nil, the whole label carries `agent-current-session'."
-  (let ((label (concat " "
-                       (propertize key 'face 'agent-tab-bar-key)
-                       " "
-                       (propertize name 'face face)
-                       " ")))
-    (when current
-      (add-face-text-property 0 (length label) 'agent-current-session t label))
-    label))
-
-(defun agent--tab-bar-current-buffer (&optional frame)
-  "Return the buffer the selected window of FRAME shows.
-While that window is the minibuffer, return the buffer of the window the
-minibuffer was entered from, so a prompt does not unmark the session."
-  (let ((window (frame-selected-window frame)))
-    (window-buffer (or (and (window-minibuffer-p window)
-                            (minibuffer-selected-window))
-                       window))))
-
-(defun agent--tab-bar-current-buffers ()
-  "Return the current buffer of each frame, for `agent--tab-bar-signature'.
-Frames can show different sessions, and each renders the shared segment
-for itself, so the signature must not depend on which frame rendered
-last."
-  (mapcar #'agent--tab-bar-current-buffer (frame-list)))
+  (let ((counts (agent--tab-bar-counts)))
+    (setq agent--tab-bar-signature counts)
+    (when (seq-some #'cl-plusp counts)
+      (let ((shown (seq-remove
+                    (pcase-lambda (`(,state . ,count))
+                      (and (eq state 'unknown) (zerop count)))
+                    (cl-mapcar #'cons
+                               (mapcar #'car agent--tab-bar-states)
+                               counts))))
+        `((agent-sessions
+           menu-item
+           ,(concat " "
+                    (mapconcat
+                     (pcase-lambda (`(,state . ,count))
+                       (propertize (number-to-string count)
+                                   'face (if (eq state 'snoozed)
+                                             'agent-snoozed
+                                           (agent--session-state-face
+                                            state))))
+                     shown " ")
+                    " ")
+           agent-menu
+           :help ,(concat
+                   (mapconcat
+                    (pcase-lambda (`(,state . ,count))
+                      (format "%d %s" count
+                              (alist-get state agent--tab-bar-states)))
+                    shown ", ")
+                   "; click to list the sessions")))))))
 
 (defun agent--tab-bar-refresh ()
-  "Re-render the tab bar if any session changed since it was last shown."
-  (unless (equal (cons (agent--tab-bar-sessions)
-                       (agent--tab-bar-current-buffers))
-                 agent--tab-bar-signature)
-    (force-mode-line-update t)))
-
-(defun agent--tab-bar-selection-changed (_frame)
-  "Re-render the tab bar if a frame's current buffer changed.
-Member of `window-selection-change-functions' and
-`window-buffer-change-functions', so the marker moves at once rather
-than on the next `agent--tab-bar-refresh'.  Only the frames' current
-buffers are compared, so this stays cheap enough to run on every
-selection change."
-  (unless (equal (agent--tab-bar-current-buffers)
-                 (cdr agent--tab-bar-signature))
+  "Re-render the tab bar if a count changed since it was last shown."
+  (unless (equal (agent--tab-bar-counts) agent--tab-bar-signature)
     (force-mode-line-update t)))
 
 ;;;; Snoozing
