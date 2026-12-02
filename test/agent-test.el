@@ -5734,6 +5734,27 @@ not autoloaded, so the predicate must answer nil rather than raise."
                (lambda (&optional _) (error "Consulted mu4e"))))
       (should-not (agent--extractor-at-point)))))
 
+(ert-deftest agent-test-extractor-at-point-finds-a-telegram-message ()
+  "Route a telega chat buffer holding a message to the Telegram extractor."
+  (with-temp-buffer
+    (setq major-mode 'telega-chat-mode)
+    (cl-letf (((symbol-function 'telega-msg-at) (lambda (&rest _) '(:id 1))))
+      (should (eq (agent--extractor-at-point) 'agent-telega-context)))))
+
+(ert-deftest agent-test-extractor-at-point-ignores-a-telega-buffer-without-a-message ()
+  "Fall through when a telega buffer holds no message at point."
+  (with-temp-buffer
+    (setq major-mode 'telega-root-mode)
+    (cl-letf (((symbol-function 'telega-msg-at) (lambda (&rest _) nil)))
+      (should-not (agent--extractor-at-point)))))
+
+(ert-deftest agent-test-extractor-at-point-never-consults-telega-elsewhere ()
+  "Leave telega alone in buffers that cannot hold a message."
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'telega-msg-at)
+               (lambda (&rest _) (error "Consulted telega"))))
+      (should-not (agent--extractor-at-point)))))
+
 (ert-deftest agent-test-extractor-at-point-finds-an-org-todo ()
   "Route an org TODO heading to the TODO sender."
   (with-temp-buffer

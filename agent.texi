@@ -122,6 +122,8 @@ The package is split into a small backend-agnostic core and focused modules:
 @tab Forge-notification-to-project routing: starts a session in the working tree of the repository the notification belongs to
 @item @samp{agent-mu4e.el}
 @tab Email-to-project routing: reads the mu4e message at point as a maildir path@comma{} leaving the project to the shared project reader
+@item @samp{agent-telega.el}
+@tab Telegram-message-to-project routing: reads the telega message at point as its chat@comma{} sender@comma{} date and text@comma{} leaving the project to the shared project reader
 @item @samp{agent-org-linear.el}
 @tab Linear-issue-to-project routing: routes an issue @samp{org-linear} mirrors as the org TODO it is@comma{} ranking projects by its Linear project and adding its URL to the prompt
 @item @samp{agent-snippet.el}
@@ -718,6 +720,7 @@ The executable @samp{bin/agent-send} submits a message@comma{} read from standar
 @findex agent-act-on-slack-message
 @findex agent-act-on-forge-notification
 @findex agent-act-on-email
+@findex agent-act-on-telegram-message
 @findex agent-exit
 @findex agent-exit-without-skills
 @findex agent-restart
@@ -1004,6 +1007,16 @@ exists until it is reindexed. As with a stale Forge clone path@comma{} that is a
 ordinary failure@comma{} and catching it here is better than handing the agent a path
 it cannot open.
 
+The command @code{agent-act-on-telegram-message}@comma{} called on a message in a telega
+chat buffer or in the root buffer@comma{} starts a session in the project that message
+is about and inserts the message into the prompt without submitting it. With a
+prefix argument it sends the message to a running session instead. Unlike the
+email and Slack payloads@comma{} this one is the message itself rather than a pointer
+to it: an agent has no way to open a Telegram message by its link. The payload
+names the chat@comma{} the sender and the date@comma{} then gives the text@comma{} which is also what
+the project is ranked against. A message with no text@comma{} such as a photo without a
+caption@comma{} signals an error@comma{} since an agent could not see what it holds.
+
 @findex agent-act-on-linear-issue
 The command @code{agent-act-on-linear-issue} routes a Linear issue mirrored by
 @samp{org-linear}@comma{} from its heading in the mirrored file or from the agenda line
@@ -1038,7 +1051,7 @@ Its extractor@comma{} @code{agent-org-linear-context}@comma{} reads only the pro
 
 @findex agent-act-on-thing-at-point
 @vindex agent-at-point-things
-The menu binds no routing command directly. @code{agent-act-on-thing-at-point}@comma{} bound to @samp{t .} in the Tools column@comma{} walks @code{agent-at-point-things} and runs the extractor of the first entry whose predicate matches the current buffer: a backtrace in a @samp{*Backtrace*} buffer@comma{} a Slack message in a Slack room buffer@comma{} a Forge notification or topic@comma{} an email in a mu4e headers or view buffer@comma{} a Linear issue mirrored by @samp{org-linear}@comma{} or an org TODO heading. The last two are read from an org buffer or from an agenda line@comma{} whose entry is the heading the line shows; the Linear issue comes first because it is an org TODO too. Every predicate answers from the buffer alone — the buffer name@comma{} the buffer-local variable @samp{slack} sets on room buffers@comma{} the major mode@comma{} the org TODO state@comma{} the @samp{LINEAR_URL} property — so dispatch never loads a module to ask whether it applies@comma{} and the Forge and mu4e lookups run only in a buffer whose major mode can hold what they look for. A Magit buffer is one of those@comma{} and it can be current with @samp{forge} not yet loaded; since forge's lookups are not autoloaded@comma{} the Forge predicate also checks that they are defined@comma{} and falls through to the next thing rather than failing when they are not. The predicate claims any notification@comma{} not only one about a topic@comma{} because the extractor routes the notification itself when Forge records no topic for it. The mu4e modes need no such check@comma{} because the files that define those modes require the one that defines the lookup. When nothing matches@comma{} the command signals an error naming those six kinds@comma{} in the order the table holds them.
+The menu binds no routing command directly. @code{agent-act-on-thing-at-point}@comma{} bound to @samp{t .} in the Tools column@comma{} walks @code{agent-at-point-things} and runs the extractor of the first entry whose predicate matches the current buffer: a backtrace in a @samp{*Backtrace*} buffer@comma{} a Slack message in a Slack room buffer@comma{} a Forge notification or topic@comma{} an email in a mu4e headers or view buffer@comma{} a Telegram message in a telega chat or root buffer@comma{} a Linear issue mirrored by @samp{org-linear}@comma{} or an org TODO heading. The last two are read from an org buffer or from an agenda line@comma{} whose entry is the heading the line shows; the Linear issue comes first because it is an org TODO too. Every predicate answers from the buffer alone — the buffer name@comma{} the buffer-local variable @samp{slack} sets on room buffers@comma{} the major mode@comma{} the org TODO state@comma{} the @samp{LINEAR_URL} property — so dispatch never loads a module to ask whether it applies@comma{} and the Forge@comma{} mu4e and telega lookups run only in a buffer whose major mode can hold what they look for. A Magit buffer is one of those@comma{} and it can be current with @samp{forge} not yet loaded; since forge's lookups are not autoloaded@comma{} the Forge predicate also checks that they are defined@comma{} and falls through to the next thing rather than failing when they are not. The predicate claims any notification@comma{} not only one about a topic@comma{} because the extractor routes the notification itself when Forge records no topic for it. The mu4e and telega modes need no such check@comma{} because the files that define those modes require the one that defines the lookup. When nothing matches@comma{} the command signals an error naming those seven kinds@comma{} in the order the table holds them.
 
 @vindex agent-at-point-default-things
 The entries the package declares are in the constant @code{agent-at-point-default-things}@comma{} and @code{agent-at-point-things} starts as a copy of it@comma{} to which entries can be added@comma{} as with @code{add-to-list}@comma{} or removed. Loading @samp{agent.el} again@comma{} as happens when the package is updated in a running Emacs@comma{} brings the list up to date instead of leaving it as the first load made it: an entry the new version declares for the first time is put before the declared entry that follows it@comma{} unless the list already has an entry with its predicate@comma{} and an entry the new version no longer declares is removed. Everything else stays where it is@comma{} so the entries the user added or changed are kept@comma{} and an entry the user removed stays away.

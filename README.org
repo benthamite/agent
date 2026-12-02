@@ -39,6 +39,7 @@ The package is split into a small backend-agnostic core and focused modules:
 | =agent-slack.el=     | Slack-message-to-project routing: reads the message at point as text with no directory of its own, leaving the project to the shared project reader                                                                          |
 | =agent-forge.el=     | Forge-notification-to-project routing: starts a session in the working tree of the repository the notification belongs to                                                                                                   |
 | =agent-mu4e.el=      | Email-to-project routing: reads the mu4e message at point as a maildir path, leaving the project to the shared project reader                                                                                                |
+| =agent-telega.el=    | Telegram-message-to-project routing: reads the telega message at point as its chat, sender, date and text, leaving the project to the shared project reader |
 | =agent-org-linear.el= | Linear-issue-to-project routing: routes an issue =org-linear= mirrors as the org TODO it is, ranking projects by its Linear project and adding its URL to the prompt                                                       |
 | =agent-snippet.el=   | Yasnippet TAB expansion and snippet insertion in eat-based session buffers                                                                                                                                                  |
 | =agent-todo.el=      | Org TODO workflow that works with any backend: routing the entry at point to a session                                                                                             |
@@ -590,6 +591,7 @@ The executable =bin/agent-send= submits a message, read from standard input, to 
 #+findex: agent-act-on-slack-message
 #+findex: agent-act-on-forge-notification
 #+findex: agent-act-on-email
+#+findex: agent-act-on-telegram-message
 #+findex: agent-exit
 #+findex: agent-exit-without-skills
 #+findex: agent-restart
@@ -872,6 +874,16 @@ exists until it is reindexed. As with a stale Forge clone path, that is an
 ordinary failure, and catching it here is better than handing the agent a path
 it cannot open.
 
+The command ~agent-act-on-telegram-message~, called on a message in a telega
+chat buffer or in the root buffer, starts a session in the project that message
+is about and inserts the message into the prompt without submitting it. With a
+prefix argument it sends the message to a running session instead. Unlike the
+email and Slack payloads, this one is the message itself rather than a pointer
+to it: an agent has no way to open a Telegram message by its link. The payload
+names the chat, the sender and the date, then gives the text, which is also what
+the project is ranked against. A message with no text, such as a photo without a
+caption, signals an error, since an agent could not see what it holds.
+
 #+findex: agent-act-on-linear-issue
 The command ~agent-act-on-linear-issue~ routes a Linear issue mirrored by
 =org-linear=, from its heading in the mirrored file or from the agenda line
@@ -906,7 +918,7 @@ Its extractor, ~agent-org-linear-context~, reads only the properties and outline
 
 #+findex: agent-act-on-thing-at-point
 #+vindex: agent-at-point-things
-The menu binds no routing command directly. ~agent-act-on-thing-at-point~, bound to =t .= in the Tools column, walks ~agent-at-point-things~ and runs the extractor of the first entry whose predicate matches the current buffer: a backtrace in a =*Backtrace*= buffer, a Slack message in a Slack room buffer, a Forge notification or topic, an email in a mu4e headers or view buffer, a Linear issue mirrored by =org-linear=, or an org TODO heading. The last two are read from an org buffer or from an agenda line, whose entry is the heading the line shows; the Linear issue comes first because it is an org TODO too. Every predicate answers from the buffer alone — the buffer name, the buffer-local variable =slack= sets on room buffers, the major mode, the org TODO state, the =LINEAR_URL= property — so dispatch never loads a module to ask whether it applies, and the Forge and mu4e lookups run only in a buffer whose major mode can hold what they look for. A Magit buffer is one of those, and it can be current with =forge= not yet loaded; since forge's lookups are not autoloaded, the Forge predicate also checks that they are defined, and falls through to the next thing rather than failing when they are not. The predicate claims any notification, not only one about a topic, because the extractor routes the notification itself when Forge records no topic for it. The mu4e modes need no such check, because the files that define those modes require the one that defines the lookup. When nothing matches, the command signals an error naming those six kinds, in the order the table holds them.
+The menu binds no routing command directly. ~agent-act-on-thing-at-point~, bound to =t .= in the Tools column, walks ~agent-at-point-things~ and runs the extractor of the first entry whose predicate matches the current buffer: a backtrace in a =*Backtrace*= buffer, a Slack message in a Slack room buffer, a Forge notification or topic, an email in a mu4e headers or view buffer, a Telegram message in a telega chat or root buffer, a Linear issue mirrored by =org-linear=, or an org TODO heading. The last two are read from an org buffer or from an agenda line, whose entry is the heading the line shows; the Linear issue comes first because it is an org TODO too. Every predicate answers from the buffer alone — the buffer name, the buffer-local variable =slack= sets on room buffers, the major mode, the org TODO state, the =LINEAR_URL= property — so dispatch never loads a module to ask whether it applies, and the Forge, mu4e and telega lookups run only in a buffer whose major mode can hold what they look for. A Magit buffer is one of those, and it can be current with =forge= not yet loaded; since forge's lookups are not autoloaded, the Forge predicate also checks that they are defined, and falls through to the next thing rather than failing when they are not. The predicate claims any notification, not only one about a topic, because the extractor routes the notification itself when Forge records no topic for it. The mu4e and telega modes need no such check, because the files that define those modes require the one that defines the lookup. When nothing matches, the command signals an error naming those seven kinds, in the order the table holds them.
 
 #+vindex: agent-at-point-default-things
 The entries the package declares are in the constant ~agent-at-point-default-things~, and ~agent-at-point-things~ starts as a copy of it, to which entries can be added, as with ~add-to-list~, or removed. Loading =agent.el= again, as happens when the package is updated in a running Emacs, brings the list up to date instead of leaving it as the first load made it: an entry the new version declares for the first time is put before the declared entry that follows it, unless the list already has an entry with its predicate, and an entry the new version no longer declares is removed. Everything else stays where it is, so the entries the user added or changed are kept, and an entry the user removed stays away.

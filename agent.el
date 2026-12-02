@@ -49,6 +49,7 @@
 (autoload 'agent-act-on-slack-message "agent-slack" nil t)
 (autoload 'agent-act-on-forge-notification "agent-forge" nil t)
 (autoload 'agent-act-on-email "agent-mu4e" nil t)
+(autoload 'agent-act-on-telegram-message "agent-telega" nil t)
 (autoload 'agent-act-on-linear-issue "agent-org-linear" nil t)
 (autoload 'agent-setup-snippet-keys "agent-snippet" nil t)
 (autoload 'agent-report "agent-report" nil t)
@@ -57,6 +58,7 @@
 (autoload 'agent-slack-resume-context "agent-slack")
 (autoload 'agent-forge-context "agent-forge")
 (autoload 'agent-mu4e-context "agent-mu4e")
+(autoload 'agent-telega-context "agent-telega")
 (autoload 'agent-todo-context "agent-todo")
 (autoload 'agent-todo-chosen-backend "agent-todo")
 (autoload 'agent-org-linear-context "agent-org-linear")
@@ -1260,6 +1262,7 @@ indefinite snooze arms no timer.")
 (declare-function forge-notification-at-point "forge-notify" (&optional demand))
 (declare-function forge-topic-at-point "forge-topic" (&optional demand))
 (declare-function mu4e-message-at-point "mu4e-message" (&optional noerror))
+(declare-function telega-msg-at "telega-msg" (&optional pos msg-predicate))
 (declare-function agent-log-menu "agent-log" ())
 (declare-function agent-send-todo-at-point "agent-todo"
                   (&optional existing))
@@ -4728,16 +4731,15 @@ a running session chosen by completion.  A thing that already has a
 session, as an org task that records one, has that session shown
 instead, and resumed if need be, with nothing sent; a double prefix
 argument starts a new session for it all the same.  The thing is the
-first entry
-in `agent-at-point-things' whose predicate matches: a backtrace, a
-Slack message naming a session to resume, a Slack message, a Forge
-notification or topic, an email, a Linear issue mirrored by
-`org-linear', or an org TODO, the last two in an org buffer or an
-agenda."
+first entry in `agent-at-point-things' whose predicate matches: a
+backtrace, a Slack message naming a session to resume, a Slack message,
+a Forge notification or topic, an email, a Telegram message, a Linear
+issue mirrored by `org-linear', or an org TODO, the last two in an org
+buffer or an agenda."
   (interactive "P")
   (agent--act-on-context
    (or (agent--extractor-at-point)
-       (user-error "Nothing to act on at point; expected a backtrace, a Slack message, a Forge notification or topic, an email, a Linear issue, or an org TODO"))
+       (user-error "Nothing to act on at point; expected a backtrace, a Slack message, a Forge notification or topic, an email, a Telegram message, a Linear issue, or an org TODO"))
    existing))
 
 (defconst agent-at-point-default-things
@@ -4746,6 +4748,7 @@ agenda."
     (agent--slack-message-at-point-p . agent-slack-context)
     (agent--forge-topic-at-point-p . agent-forge-context)
     (agent--mu4e-message-at-point-p . agent-mu4e-context)
+    (agent--telega-message-at-point-p . agent-telega-context)
     (agent--org-linear-issue-at-point-p . agent-org-linear-context)
     (agent--org-todo-at-point-p . agent-todo-context))
   "The things this file declares for `agent-at-point-things', in order.")
@@ -5200,6 +5203,13 @@ Checks the major mode first, so a buffer that cannot hold a message
 never calls into `mu4e'."
   (and (derived-mode-p '(mu4e-headers-mode mu4e-view-mode))
        (mu4e-message-at-point t)))
+
+(defun agent--telega-message-at-point-p ()
+  "Return non-nil when a telega message is at point.
+Checks the major mode first, so a buffer that cannot hold a message
+never calls into `telega'."
+  (and (derived-mode-p '(telega-chat-mode telega-root-mode))
+       (telega-msg-at (point))))
 
 (defun agent--org-todo-at-point-p ()
   "Return non-nil when point is on an org TODO heading.
