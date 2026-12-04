@@ -167,8 +167,12 @@ timer, or nil).  `:current-entry' names the running entry,
 and `:receipt-file' is its expected closeout receipt, or nil for
 an ungated entry.  `:last-completion' records the last accepted
 `stop' or `idle-prompt' event so their duplicate pair advances the
-chain only once.  Only
-`agent--before-exit-transition' may set this variable.")
+chain only once.  `:hold' is the token of the command the chain last
+submitted, and `:held' is non-nil while that command waits for the
+anger lock; see `agent--before-exit-submit'.  Only
+`agent--before-exit-transition' may set this variable, and the
+functions that cancel the chain for the user or settle a held-back
+command.")
 
 ;;;; Backend registry
 
@@ -2633,10 +2637,12 @@ current buffer is not a session or with a prefix argument."
     (when-let* ((visiting (find-buffer-visiting file)))
       (with-current-buffer visiting
         (when (buffer-modified-p) (save-buffer))))
-    (agent-submit (format agent-review-process-prompt file) buf)
-    (display-buffer buf)
-    (message "Asked %s to process %s" (agent-display-name buf)
-             (abbreviate-file-name file))))
+    (let ((outcome (agent--submit-for-command
+                    (format agent-review-process-prompt file) buf)))
+      (display-buffer buf)
+      (when (eq outcome 'sent)
+        (message "Asked %s to process %s" (agent-display-name buf)
+                 (abbreviate-file-name file))))))
 
 (defun agent--review-file (buffer)
   "Return session BUFFER's review file, or signal a user error."
@@ -3291,7 +3297,13 @@ Never displays BUFFER, as `agent--dispatch-send' explains."
 BUFFER defaults to the current session buffer.  Prefer the
 backend's atomic `:submit'; fall back to `:send-string' followed
 by `:send-return' when the backend registers none.  Never displays
-BUFFER, as `agent--dispatch-send' explains."
+BUFFER, as `agent--dispatch-send' explains.
+
+STRING is sent whatever the anger lock says, so a caller in Emacs
+does not call this directly: while that lock is active the session's
+hook blocks the prompt and it is lost.  Use `agent-submit-when-unlocked',
+which waits for the lock, or `agent-deliver', which refuses; see the
+former for who is left to call this."
   (let* ((buf (agent--resolve-session-buffer buffer))
          (backend (agent--detect-backend buf))
          (struct (and backend (agent-backend backend))))
@@ -3417,11 +3429,15 @@ The reasons, in the order they are checked, are those of
 `agent-send-refusal'; \"session is exiting\" while its before-exit
 chain runs; \"session is busy\", or \"session state is unknown\", when
 it does not read waiting and its transcript changed within
-`agent-deliver-silence-time' seconds; and \"session changed state N s
-ago\" within `agent-deliver-quiet-time' seconds of a change of state."
+`agent-deliver-silence-time' seconds; \"session changed state N s
+ago\" within `agent-deliver-quiet-time' seconds of a change of state;
+and the reason `agent-anger-lock-refusal' gives while that lock is
+active, since the session's hook would block the text and it would be
+lost.  The caller tries again later, as after any refusal."
   (or (agent-send-refusal buffer)
       (agent--deliver-state-refusal buffer)
-      (agent--deliver-quiet-refusal buffer)))
+      (agent--deliver-quiet-refusal buffer)
+      (agent-anger-lock-refusal)))
 
 (defun agent-send-refusal (buffer)
   "Return why text sent to session BUFFER now could go astray, or nil.
@@ -3482,6 +3498,227 @@ seconds ago or more."
               (age (- (float-time) changed))
               ((< age agent-deliver-quiet-time)))
     (format "session changed state %d s ago" (floor age))))
+
+;;;; Anger lock
+
+(defcustom agent-anger-lock-wait-limit 60
+  "Seconds a prompt waits for the anger lock before giving up.
+The anger lock is a `UserPromptSubmit' hook of the user's.  While its
+lock file names a time in the future, the hook blocks every prompt in
+every session, and the CLI drops a blocked prompt.
+`agent-submit-when-unlocked' holds a prompt back until the lock
+expires, but for no longer than this: when the lock would last longer,
+the prompt is not sent and its sender is told."
+  :type 'number
+  :group 'agent)
+
+(defvar agent--anger-lock-queue nil
+  "Prompts held back while the anger lock is active, oldest first.
+Each is a list (STRING BUFFER DEADLINE ON-FAILURE WANTED-P), as
+`agent-submit-when-unlocked' took it.  DEADLINE is the time, in seconds
+since the epoch, by which the lock must have expired.")
+
+(defvar agent--anger-lock-timer nil
+  "Timer that runs `agent--anger-lock-drain', or nil when none is pending.")
+
+(defconst agent--anger-lock-number-regexp
+  (rx bos (? (any "+-"))
+      (or (seq (+ digit) (? "." (* digit))) (seq "." (+ digit)))
+      (? "e" (? (any "+-")) (+ digit))
+      eos)
+  "Regexp matching the text of a number in the anger lock's file.
+The text is matched in lower case.")
+
+(defun agent-submit-when-unlocked (string buffer &optional on-failure wanted-p)
+  "Submit STRING to session BUFFER once the anger lock has expired.
+This is how Emacs submits a prompt that nothing will send again: one
+sent while the lock is active is blocked by the session's hook and lost.
+With no lock, submit STRING now with `agent-submit' and return `sent'.
+With a lock, hold STRING back, return `waiting', and submit it from a
+timer when the lock expires, after any prompt held back before it.
+Emacs is not blocked meanwhile, and the lock is only read, never
+changed.
+
+A held-back STRING is not sent when the lock would outlast
+`agent-anger-lock-wait-limit' seconds, or when `agent-send-refusal'
+refuses BUFFER at the time the lock expires, as it does for a session
+that is gone or shows a dialog.  ON-FAILURE is then called with a string
+saying why; when ON-FAILURE is nil a warning says so.  This happens from
+a timer, after this function has returned.  A caller that must answer
+at once asks `agent-anger-lock-wait-refusal' first.
+
+WANTED-P, when non-nil, is called with no arguments just before a
+held-back STRING is submitted.  When it returns nil STRING is dropped
+without a word: whatever asked for it was cancelled meanwhile.
+
+`agent-submit' itself is left to the senders that answer for the lock
+in another way.  A program outside Emacs waits for the lock itself and
+needs to know at once that its prompt went, as `bin/agent-send' does.
+`agent-deliver' and the phone page refuse while the lock is active, and
+what called them tries again.  `/exit' is a command of the CLI and not a
+prompt.  Text the user types in the terminal goes to the lock's hook,
+which judges it."
+  (if (and (null agent--anger-lock-queue)
+           (<= (agent-anger-lock-remaining) 0))
+      (progn (agent-submit string buffer) 'sent)
+    (setq agent--anger-lock-queue
+          (nconc agent--anger-lock-queue
+                 (list (list string buffer
+                             (+ (float-time) agent-anger-lock-wait-limit)
+                             on-failure wanted-p))))
+    (let ((inhibit-message t))
+      (message "agent: holding a prompt for %s until the anger lock expires"
+               (buffer-name buffer)))
+    (agent--anger-lock-schedule)
+    'waiting))
+
+(defun agent--submit-for-command (string buffer)
+  "Submit STRING to session BUFFER for a command the user ran.
+Return `sent', or `waiting' when the anger lock is active: STRING is
+then held back until the lock expires, as `agent-submit-when-unlocked'
+describes, and the echo area says so.  Signal a `user-error', with
+nothing sent, when the lock would outlast the wait."
+  (when-let* ((reason (agent-anger-lock-wait-refusal)))
+    (user-error "Not sent: %s" reason))
+  (let ((outcome (agent-submit-when-unlocked string buffer)))
+    (when (eq outcome 'waiting)
+      (message "The anger lock is active; %s gets the prompt when it expires"
+               (agent-display-name buffer)))
+    outcome))
+
+(defun agent-anger-lock-remaining ()
+  "Return the seconds the anger lock still has to run, or 0 when it is not set.
+The lock is only read; see `agent--anger-lock-until'."
+  (max 0.0 (- (agent--anger-lock-until) (float-time))))
+
+(defun agent--anger-lock-until ()
+  "Return the time the anger lock expires, in seconds since the epoch.
+The lock's hook keeps that time in the file `agent--anger-lock-file'
+names.  Return 0 when the file is missing, unreadable or does not hold a
+number: the hook takes such a file for no lock.  An infinite time, which
+the hook would honor, is returned as such.  Nothing is written."
+  (let ((text (condition-case nil
+                  (with-temp-buffer
+                    (insert-file-contents (agent--anger-lock-file))
+                    (downcase (string-trim (buffer-string))))
+                (error ""))))
+    (cond ((string-match-p "\\`\\+?inf\\(?:inity\\)?\\'" text) 1.0e+INF)
+          ((string-match-p agent--anger-lock-number-regexp text)
+           (float (string-to-number text)))
+          (t 0.0))))
+
+(defun agent--anger-lock-file ()
+  "Return the name of the file that holds the anger lock's expiry.
+It is resolved as the lock's hook resolves it."
+  (expand-file-name "anger-lock/locked-until"
+                    (or (getenv "XDG_STATE_HOME") "~/.local/state")))
+
+(defun agent-anger-lock-refusal ()
+  "Return why a prompt would be lost to the anger lock now, or nil.
+The reason says how long the lock still has to run.  This is for a
+sender whose caller tries again later, as `agent-deliver' is."
+  (let ((remaining (agent-anger-lock-remaining)))
+    (when (> remaining 0)
+      (format "the anger lock is active for %s"
+              (agent--anger-lock-duration remaining)))))
+
+(defun agent-anger-lock-wait-refusal ()
+  "Return why a prompt cannot wait for the anger lock to expire, or nil.
+It cannot when the lock would outlast `agent-anger-lock-wait-limit'
+seconds.  This is for a sender that must tell its caller at once that
+nothing will be sent, before it calls `agent-submit-when-unlocked'."
+  (let ((remaining (agent-anger-lock-remaining)))
+    (when (> remaining agent-anger-lock-wait-limit)
+      (agent--anger-lock-outlasts remaining))))
+
+(defun agent--anger-lock-outlasts (seconds)
+  "Return the reason a prompt is not sent when the lock runs SECONDS more."
+  (format "the anger lock is active for %s; nothing was sent"
+          (agent--anger-lock-duration seconds)))
+
+(defun agent--anger-lock-duration (seconds)
+  "Return how long SECONDS more is, as text such as \"another 12 s\"."
+  (if (< seconds 1e9)
+      (format "another %d s" (ceiling seconds))
+    "an unbounded time"))
+
+(defun agent--anger-lock-schedule ()
+  "Arrange for `agent--anger-lock-drain' to run when it next has work.
+That is when the lock expires, or at once when the lock outlasts the
+deadline of a prompt held back, so that a prompt which cannot wait fails
+without delay."
+  (unless agent--anger-lock-timer
+    (let* ((remaining (agent-anger-lock-remaining))
+           (expiry (+ (float-time) remaining)))
+      (setq agent--anger-lock-timer
+            (run-at-time (if (seq-some (lambda (entry) (> expiry (nth 2 entry)))
+                                       agent--anger-lock-queue)
+                             0
+                           remaining)
+                         nil #'agent--anger-lock-drain)))))
+
+(defun agent--anger-lock-drain ()
+  "Settle the prompts held back for the anger lock, oldest first.
+With the lock expired each is submitted.  While it is still active, each
+prompt whose deadline it outlasts fails and the others keep waiting.  An
+error while one prompt is settled fails that prompt and no other."
+  (setq agent--anger-lock-timer nil)
+  (let ((expiry (+ (float-time) (agent-anger-lock-remaining)))
+        (held agent--anger-lock-queue))
+    (setq agent--anger-lock-queue nil)
+    (dolist (entry held)
+      (condition-case err
+          (agent--anger-lock-settle entry expiry)
+        (error (agent--anger-lock-fail entry (error-message-string err)))))
+    (when agent--anger-lock-queue
+      (agent--anger-lock-schedule))))
+
+(defun agent--anger-lock-settle (entry expiry)
+  "Submit held-back ENTRY, fail it, or keep it waiting.
+ENTRY is an element of `agent--anger-lock-queue'.  EXPIRY is the time
+the anger lock expires, which is not in the future when it is not
+active."
+  (let ((now (float-time)))
+    (cond ((> expiry (nth 2 entry))
+           (agent--anger-lock-fail
+            entry (agent--anger-lock-outlasts (- expiry now))))
+          ((> expiry now)
+           (setq agent--anger-lock-queue
+                 (nconc agent--anger-lock-queue (list entry))))
+          (t (agent--anger-lock-send entry)))))
+
+(defun agent--anger-lock-send (entry)
+  "Submit held-back ENTRY now, the anger lock having expired.
+Time has passed since its sender looked at the session, so
+`agent-send-refusal' is asked first, and its refusal fails ENTRY.  An
+ENTRY nobody wants any more is dropped."
+  (pcase-let ((`(,string ,buffer ,_ ,_ ,wanted-p) entry))
+    (if-let* ((refusal (agent-send-refusal buffer)))
+        (agent--anger-lock-fail entry refusal)
+      (when (or (null wanted-p) (funcall wanted-p))
+        (agent-submit string buffer)))))
+
+(defun agent--anger-lock-fail (entry reason)
+  "Tell the sender of held-back ENTRY that it was not sent, for REASON.
+Call the entry's failure function with REASON.  Warn instead when it has
+none, or when that function itself fails."
+  (pcase-let ((`(,_ ,buffer ,_ ,on-failure ,_) entry))
+    (condition-case err
+        (if on-failure
+            (funcall on-failure reason)
+          (agent--anger-lock-warn buffer reason))
+      (error (agent--anger-lock-warn
+              buffer (format "%s (reporting it failed: %s)"
+                             reason (error-message-string err)))))))
+
+(defun agent--anger-lock-warn (buffer reason)
+  "Warn that a prompt held back for session BUFFER was not sent, for REASON."
+  (display-warning
+   'agent
+   (format "A prompt was not sent to %s: %s"
+           (if (buffer-live-p buffer) (buffer-name buffer) "a closed session")
+           reason)
+   :warning))
 
 ;;;; Orchestration
 
@@ -3687,9 +3924,12 @@ COMPLETION is `stop', `idle-prompt', or nil for a synthetic step.
 Submit the next queued skill, or schedule the exit once the queue
 is drained.  When the backend's readiness veto applies, leave the
 chain untouched so it is re-checked on the next stop event.
-Return non-nil when the chain consumed the event."
-  (when (memq (plist-get agent--before-exit :state)
-              '(waiting-for-idle running))
+Return non-nil when the chain consumed the event.
+While the chain's command is held back for the anger lock, no event
+advances it: the stop of an idle session is not that command's."
+  (when (and (memq (plist-get agent--before-exit :state)
+                   '(waiting-for-idle running))
+             (not (plist-get agent--before-exit :held)))
     (if (agent--before-exit-duplicate-completion-p completion)
         (progn
           (setq agent--before-exit
@@ -3965,14 +4205,66 @@ is submitted."
               (setq command
                     (concat command " --receipt-file "
                             (shell-quote-argument receipt-file)))))
-          (agent-submit command buffer)
-          (message "Started %s; this session will close when the before-exit skills finish"
-                   (if (agent--before-exit-step-entry-p entry)
-                       (format "the %s step"
-                               (agent--before-exit-skill-entry-name entry))
-                     command))
+          (agent--before-exit-announce
+           entry command (agent--before-exit-submit command buffer))
           (setq sent t))))
     sent))
+
+(defun agent--before-exit-announce (entry command outcome)
+  "Say that chain ENTRY, which COMMAND runs, started or waits to start.
+OUTCOME is what `agent--before-exit-submit' returned for COMMAND."
+  (message "%s %s; this session will close when the before-exit skills finish"
+           (if (eq outcome 'waiting)
+               "Waiting for the anger lock to start"
+             "Started")
+           (if (agent--before-exit-step-entry-p entry)
+               (format "the %s step"
+                       (agent--before-exit-skill-entry-name entry))
+             command)))
+
+(defun agent--before-exit-submit (command buffer)
+  "Submit COMMAND, the chain's next command, to BUFFER; return how it went.
+The value is that of `agent-submit-when-unlocked', which holds COMMAND
+back while the anger lock is active, since a prompt sent then is blocked
+and lost.  The chain records a token for COMMAND as `:hold', and is
+`:held' while COMMAND waits: no event advances it then.  A held-back
+COMMAND that cannot be sent stops the chain."
+  (let* ((hold (list command))
+         (outcome (agent-submit-when-unlocked
+                   command buffer
+                   (lambda (reason)
+                     (agent--before-exit-not-sent buffer hold reason))
+                   (lambda () (agent--before-exit-release buffer hold)))))
+    (setq agent--before-exit
+          (plist-put (plist-put agent--before-exit :hold hold)
+                     :held (eq outcome 'waiting)))
+    outcome))
+
+(defun agent--before-exit-release (buffer hold)
+  "Return non-nil when BUFFER's chain still waits to send the command of HOLD.
+HOLD is the token `agent--before-exit-submit' recorded for the command.
+The chain is then held no longer, since the command is about to be sent.
+Nil means the chain was reset meanwhile, so the command must not be
+sent."
+  (when (and (agent--before-exit-hold-p buffer hold)
+             (plist-get (buffer-local-value 'agent--before-exit buffer) :held))
+    (with-current-buffer buffer
+      (setq agent--before-exit (plist-put agent--before-exit :held nil)))
+    t))
+
+(defun agent--before-exit-not-sent (buffer hold reason)
+  "Stop BUFFER's chain because the command of HOLD was not sent, for REASON.
+HOLD is the token `agent--before-exit-submit' recorded for the command.
+A chain that was reset meanwhile is left alone."
+  (when (agent--before-exit-hold-p buffer hold)
+    (with-current-buffer buffer
+      (agent--before-exit-fail buffer (list :message reason)))))
+
+(defun agent--before-exit-hold-p (buffer hold)
+  "Return non-nil when HOLD is the token of the command BUFFER's chain is on."
+  (and (buffer-live-p buffer)
+       (eq (plist-get (buffer-local-value 'agent--before-exit buffer) :hold)
+           hold)))
 
 (defun agent--before-exit-make-receipt-file ()
   "Return a nonexistent receipt path in a new private directory."
@@ -5107,7 +5399,7 @@ a `user-error' is signaled, when a function in
 `agent-before-delivery-functions' returns nil."
   (agent--confirm-delivery context buffer origin)
   (if (plist-get context :submit)
-      (agent-submit (plist-get context :payload) buffer)
+      (agent--submit-for-command (plist-get context :payload) buffer)
     (agent-send-string (plist-get context :payload) buffer))
   (agent--finish-delivery context buffer origin))
 

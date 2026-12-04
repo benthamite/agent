@@ -639,6 +639,29 @@ It would be joined to what is already in the box."
           (should (equal (cadr err) "Not sent: input box holds unsent text")))
         (should-not submitted)))))
 
+(ert-deftest agent-remote-test-send-refuses-while-the-anger-lock-is-active ()
+  "Text is not sent while the anger lock is active, and the page is told why.
+The session's hook would block it, and the page would show as sent a
+reply that was lost.  The same text goes once the lock has expired."
+  (agent-remote-test--with-session buffer
+    (let ((agent-session-input-state-functions
+           (list (agent-remote-test--input-state (list :box t))))
+          (request (list :body (json-serialize
+                                (list :id (buffer-name buffer) :text "hi"))))
+          submitted)
+      (cl-letf (((symbol-function 'agent-submit)
+                 (lambda (text buf) (setq submitted (list text buf)))))
+        (agent-test-helper-with-anger-lock 30
+          (should (string-match-p
+                   "\\`Not sent: the anger lock is active for another [0-9]+ s\\'"
+                   (cadr (should-error (agent-remote--send request)
+                                       :type 'user-error))))
+          (should-not submitted)
+          (should-not agent--anger-lock-queue)
+          (agent-test-helper-set-anger-lock -1)
+          (should (equal (agent-remote--send request) '(:ok t)))
+          (should (equal submitted (list "hi" buffer))))))))
+
 (ert-deftest agent-remote-test-send-rejects-unknown-session ()
   "Sending to a buffer that is not a session is refused."
   (agent-remote-test--with-session _buffer

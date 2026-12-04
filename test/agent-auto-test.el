@@ -369,6 +369,23 @@ The task below it is no part of the brief."
     (should (equal (plist-get (cdar agent-auto-test--started) :initial-prompt)
                    "Pay the accountant\n\nStanding."))))
 
+(ert-deftest agent-auto-test-starts-no-task-while-the-anger-lock-is-active ()
+  "Leave a ready task alone while the anger lock is active, and start it after.
+A session started then would have its brief blocked by its hook, and the
+task would record a session that was given nothing."
+  (agent-auto-test--with root
+    (let ((file (agent-auto-test--file root (agent-auto-test--task root))))
+      (agent-test-helper-with-anger-lock 30
+        (agent-auto-test--run)
+        (should-not agent-auto-test--started)
+        (should-not (agent-auto-test--property
+                     file "Fix it" agent-auto-session-property))
+        (agent-test-helper-set-anger-lock -1)
+        (agent-auto-test--run)
+        (should (= (length agent-auto-test--started) 1))
+        (should (agent-auto-test--property
+                 file "Fix it" agent-auto-session-property))))))
+
 (ert-deftest agent-auto-test-starts-only-eligible-tasks ()
   "Leave alone every task that lacks one of the conditions.
 Only an open TODO that carries the tag itself, has a directory that
@@ -5254,6 +5271,81 @@ decision done."
       (should (= (length agent-auto-test--submitted) 1))
       (agent-auto-test--end-turn buffer "Sent.\n\nStatus: done: sent the reply")
       (should (equal (agent-auto-test--decision-state file) "done")))))
+
+(ert-deftest agent-auto-test-answer-waits-for-the-anger-lock ()
+  "Hold an answer for a running session back until the anger lock expires.
+The decision is being carried out meanwhile and nothing is submitted.
+The session gets the answer when the lock expires, and the end of its
+turn makes the decision done."
+  (agent-auto-test--with root
+    (pcase-let ((`(,file . ,buffer) (agent-auto-test--working-task root)))
+      (agent-auto-test--put-decision
+       file "Fix it"
+       (agent-auto-test--decision-json
+        "engine" "chat:145" (list agent-auto-test--session-option) 0))
+      (agent-auto-test--with-box
+        (agent-test-helper-with-anger-lock 30
+          (agent-auto-test--decide file (list 13))
+          (should-not agent-auto-test--submitted)
+          (should (equal (agent-auto-test--decision-state file) "carrying-out"))
+          (agent-test-helper-set-anger-lock -1)
+          (agent--anger-lock-drain)
+          (should (= (length agent-auto-test--submitted) 1))
+          (should (eq (cdar agent-auto-test--submitted) buffer))
+          (should (string-search "Rework the draft."
+                                 (caar agent-auto-test--submitted)))))
+      (agent-auto-test--end-turn buffer "Done.\n\nStatus: done: reworked it")
+      (should (equal (agent-auto-test--decision-state file) "done")))))
+
+(ert-deftest agent-auto-test-answer-is-refused-when-the-anger-lock-outlasts-the-wait ()
+  "Refuse an answer for a running session that the anger lock would outlast.
+Nothing is sent or held back, the user is told why, and the decision is
+open again."
+  (agent-auto-test--with root
+    (pcase-let ((`(,file . ,_buffer) (agent-auto-test--working-task root)))
+      (agent-auto-test--put-decision
+       file "Fix it"
+       (agent-auto-test--decision-json
+        "engine" "chat:145" (list agent-auto-test--session-option) 0))
+      (agent-auto-test--with-box
+        (agent-test-helper-with-anger-lock 600
+          (should (string-match-p
+                   "could not be carried out: the anger lock is active for another [0-9]+ s; nothing was sent; the decision is open again"
+                   (cadr (should-error (agent-auto-test--decide file (list 13))
+                                       :type 'user-error))))
+          (should-not agent--anger-lock-queue)))
+      (should-not agent-auto-test--submitted)
+      (should (equal (agent-auto-test--decision-state file) "open")))))
+
+(ert-deftest agent-auto-test-held-answer-that-cannot-be-sent-reopens-the-decision ()
+  "Put the decision back as open when a held-back answer is not sent after all.
+A dialog that opened while the answer waited for the anger lock would
+take it as keystrokes, so it is not sent, and a warning names the
+session."
+  (agent-auto-test--with root
+    (pcase-let ((`(,file . ,buffer) (agent-auto-test--working-task root)))
+      (let* ((box (list :box t))
+             (agent-session-input-state-functions
+              (list (lambda (_buffer) box)))
+             warned)
+        (agent-auto-test--put-decision
+         file "Fix it"
+         (agent-auto-test--decision-json
+          "engine" "chat:145" (list agent-auto-test--session-option) 0))
+        (agent-test-helper-with-anger-lock 30
+          (agent-auto-test--decide file (list 13))
+          (should (equal (agent-auto-test--decision-state file) "carrying-out"))
+          (setq box (list :dialog t))
+          (agent-test-helper-set-anger-lock -1)
+          (cl-letf (((symbol-function 'display-warning)
+                     (lambda (_type message &rest _) (push message warned))))
+            (agent--anger-lock-drain)))
+        (should-not agent-auto-test--submitted)
+        (should (equal (agent-auto-test--decision-state file) "open"))
+        (should (= (length warned) 1))
+        (should (string-search (buffer-name buffer) (car warned)))
+        (should (string-search "was not sent: a dialog is open"
+                               (car warned)))))))
 
 (ert-deftest agent-auto-test-uncertain-send-is-not-resent ()
   "Leave uncertain a send whose outcome the session cannot establish.

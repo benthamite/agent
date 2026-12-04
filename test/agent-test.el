@@ -7369,6 +7369,428 @@ collects the texts submitted to it."
     (should (equal (agent-deliver buf nil) "nothing to send"))
     (should-not sent)))
 
+;;;; Anger lock
+
+(defconst agent-test--lock-another
+  "the anger lock is active for another [0-9]+ s"
+  "Regexp matching the reason a running anger lock gives.")
+
+(ert-deftest agent-test-anger-lock-remaining-reads-the-lock-file ()
+  "The lock runs until the time its file names, and a bad file is no lock.
+The file is read as the lock's hook reads it, and is never changed."
+  (agent-test-helper-with-anger-lock nil
+    (should (= (agent-anger-lock-remaining) 0))
+    (should-not (agent-anger-lock-refusal))
+    (agent-test-helper-set-anger-lock 30)
+    (should (< 29 (agent-anger-lock-remaining) 30.01))
+    (should (string-match-p (concat "\\`" agent-test--lock-another "\\'")
+                            (agent-anger-lock-refusal)))
+    (let ((text (agent-test-helper-anger-lock-text)))
+      (agent-anger-lock-remaining)
+      (should (equal (agent-test-helper-anger-lock-text) text)))
+    (agent-test-helper-set-anger-lock -5)
+    (should (= (agent-anger-lock-remaining) 0))
+    (dolist (text '("" "soon" "12 apples" "nan" "-inf"))
+      (agent-test-helper-set-anger-lock text)
+      (should (= (agent-anger-lock-remaining) 0)))
+    (agent-test-helper-set-anger-lock " Infinity\n")
+    (should (equal (agent-anger-lock-refusal)
+                   "the anger lock is active for an unbounded time"))))
+
+(ert-deftest agent-test-anger-lock-file-is-the-hooks-own ()
+  "The lock is read from where its hook keeps it."
+  (let ((process-environment (cons "XDG_STATE_HOME=/somewhere/state"
+                                   process-environment)))
+    (should (equal (agent--anger-lock-file)
+                   "/somewhere/state/anger-lock/locked-until")))
+  (let ((process-environment (cons "XDG_STATE_HOME" process-environment)))
+    (should (equal (agent--anger-lock-file)
+                   (expand-file-name "~/.local/state/anger-lock/locked-until")))))
+
+(ert-deftest agent-test-anger-lock-wait-refusal-names-a-lock-too-long ()
+  "Only a lock that would outlast the wait is a reason to send nothing."
+  (agent-test-helper-with-anger-lock 30
+    (let ((agent-anger-lock-wait-limit 60))
+      (should-not (agent-anger-lock-wait-refusal)))
+    (let ((agent-anger-lock-wait-limit 10))
+      (should (string-match-p
+               (concat "\\`" agent-test--lock-another "; nothing was sent\\'")
+               (agent-anger-lock-wait-refusal))))
+    (agent-test-helper-set-anger-lock nil)
+    (let ((agent-anger-lock-wait-limit 0))
+      (should-not (agent-anger-lock-wait-refusal)))))
+
+(ert-deftest agent-test-submit-when-unlocked-sends-at-once-without-a-lock ()
+  "With no lock, or an expired one, the prompt is submitted as it comes."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock nil
+      (should (eq (agent-submit-when-unlocked "go on" buf) 'sent))
+      (agent-test-helper-set-anger-lock -5)
+      (should (eq (agent-submit-when-unlocked "again" buf) 'sent))
+      (should (equal sent '("again" "go on")))
+      (should-not agent--anger-lock-queue)
+      (should-not agent-test-helper-anger-lock-delays))))
+
+(ert-deftest agent-test-submit-when-unlocked-holds-prompts-until-the-lock-expires ()
+  "A prompt sent while the lock is active waits and goes when it expires.
+Nothing is sent meanwhile.  The prompts go in the order they came, one
+that comes while others wait goes after them, and the lock's file is
+never changed."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock 30
+      (let ((lock (agent-test-helper-anger-lock-text))
+            failed)
+        (should (eq (agent-submit-when-unlocked
+                     "one" buf (lambda (reason) (push reason failed)))
+                    'waiting))
+        (should (eq (agent-submit-when-unlocked "two" buf) 'waiting))
+        (should-not sent)
+        (should (= (length agent-test-helper-anger-lock-delays) 1))
+        (should (< 29 (car agent-test-helper-anger-lock-delays) 30.01))
+        (agent--anger-lock-drain)
+        (should-not sent)
+        (should (equal (mapcar #'car agent--anger-lock-queue) '("one" "two")))
+        (should (= (length agent-test-helper-anger-lock-delays) 2))
+        (should (equal (agent-test-helper-anger-lock-text) lock))
+        (agent-test-helper-set-anger-lock -1)
+        (should (eq (agent-submit-when-unlocked "three" buf) 'waiting))
+        (agent--anger-lock-drain)
+        (should (equal sent '("three" "two" "one")))
+        (should-not agent--anger-lock-queue)
+        (should-not agent--anger-lock-timer)
+        (should-not failed)))))
+
+(ert-deftest agent-test-submit-when-unlocked-is-sent-by-a-timer ()
+  "A held-back prompt goes by itself when the lock expires.
+The caller has its answer at once and Emacs is not kept waiting."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-directory directory
+      (let ((process-environment
+             (cons (concat "XDG_STATE_HOME=" (directory-file-name directory))
+                   process-environment))
+            (agent--anger-lock-queue nil)
+            (agent--anger-lock-timer nil)
+            (started (float-time)))
+        (agent-test-helper-set-anger-lock 0.3)
+        (should (eq (agent-submit-when-unlocked "go on" buf) 'waiting))
+        (should (< (- (float-time) started) 0.2))
+        (should-not sent)
+        (should (timerp agent--anger-lock-timer))
+        (while (and (not sent) (< (- (float-time) started) 10))
+          (accept-process-output nil 0.05))
+        (should (equal sent '("go on")))
+        (should (>= (- (float-time) started) 0.3))
+        (should-not agent--anger-lock-timer)))))
+
+(ert-deftest agent-test-submit-when-unlocked-fails-when-the-lock-outlasts-the-wait ()
+  "A lock that would outlast the wait sends nothing and tells the sender.
+The prompt fails without delay, it is not sent when the lock expires
+either, and the lock's file is left as it was."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock 600
+      (let ((agent-anger-lock-wait-limit 60)
+            (lock (agent-test-helper-anger-lock-text))
+            failed)
+        (should (eq (agent-submit-when-unlocked
+                     "go on" buf (lambda (reason) (push reason failed)))
+                    'waiting))
+        (should (equal agent-test-helper-anger-lock-delays '(0)))
+        (agent--anger-lock-drain)
+        (should-not sent)
+        (should (= (length failed) 1))
+        (should (string-match-p
+                 (concat "\\`" agent-test--lock-another "; nothing was sent\\'")
+                 (car failed)))
+        (should-not agent--anger-lock-queue)
+        (should (equal (agent-test-helper-anger-lock-text) lock))
+        (agent-test-helper-set-anger-lock -1)
+        (agent--anger-lock-drain)
+        (should-not sent)))))
+
+(ert-deftest agent-test-submit-when-unlocked-warns-when-nobody-hears-the-failure ()
+  "A prompt that fails with no failure function, or a broken one, warns."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock "inf"
+      (let (warned)
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (_type message &rest _) (push message warned))))
+          (agent-submit-when-unlocked "go on" buf)
+          (agent-submit-when-unlocked
+           "and on" buf (lambda (_reason) (error "No such task")))
+          (agent--anger-lock-drain))
+        (should-not sent)
+        (should (= (length warned) 2))
+        (should (string-search (buffer-name buf) (cadr warned)))
+        (should (string-search
+                 "the anger lock is active for an unbounded time; nothing was sent"
+                 (cadr warned)))
+        (should (string-search "reporting it failed: No such task"
+                               (car warned)))))))
+
+(ert-deftest agent-test-submit-when-unlocked-a-restarted-lock-fails-what-cannot-wait ()
+  "A lock restarted during the wait fails the prompts whose wait it outlasts.
+Each prompt waits for as long as the limit allowed when it came, and one
+that can still wait is settled when the lock expires, not before."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock 10
+      (let (failed)
+        (let ((agent-anger-lock-wait-limit 60))
+          (agent-submit-when-unlocked
+           "short" buf (lambda (reason) (push reason failed))))
+        (let ((agent-anger-lock-wait-limit 6000))
+          (agent-submit-when-unlocked
+           "long" buf (lambda (reason) (push reason failed))))
+        (agent-test-helper-set-anger-lock 600)
+        (agent--anger-lock-drain)
+        (should (= (length failed) 1))
+        (should (equal (mapcar #'car agent--anger-lock-queue) '("long")))
+        (should (< 599 (car agent-test-helper-anger-lock-delays) 600.01))
+        (should-not sent)
+        (agent-test-helper-set-anger-lock -1)
+        (agent--anger-lock-drain)
+        (should (equal sent '("long")))))))
+
+(ert-deftest agent-test-submit-when-unlocked-asks-again-where-the-text-would-go ()
+  "A held-back prompt is not typed into a dialog that opened while it waited.
+Nor is it sent to a session that closed meanwhile."
+  (let ((box (list :box t)))
+    (agent-test--with-delivery-session box
+      (agent-test-helper-with-anger-lock 30
+        (let ((gone (generate-new-buffer " *agent-test-gone*"))
+              failed)
+          (agent-submit-when-unlocked
+           "go on" buf (lambda (reason) (push reason failed)))
+          (agent-submit-when-unlocked
+           "you too" gone (lambda (reason) (push reason failed)))
+          (setq box (list :dialog t))
+          (kill-buffer gone)
+          (agent-test-helper-set-anger-lock -1)
+          (agent--anger-lock-drain)
+          (should-not sent)
+          (should (equal failed '("no live session" "a dialog is open"))))))))
+
+(ert-deftest agent-test-submit-when-unlocked-drops-what-is-no-longer-wanted ()
+  "A held-back prompt whose sender no longer wants it is dropped quietly."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock 30
+      (let (failed warned)
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (_type message &rest _) (push message warned))))
+          (agent-submit-when-unlocked
+           "cancelled" buf (lambda (reason) (push reason failed)) #'ignore)
+          (agent-submit-when-unlocked "kept" buf nil #'always)
+          (agent-test-helper-set-anger-lock -1)
+          (agent--anger-lock-drain))
+        (should (equal sent '("kept")))
+        (should-not failed)
+        (should-not warned)))))
+
+(ert-deftest agent-test-submit-when-unlocked-one-error-fails-one-prompt ()
+  "A prompt that cannot be settled fails alone, and the rest are still sent.
+The error of a submit that fails reaches the prompt's sender."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock 30
+      (let (failed)
+        (setf (agent-backend-submit (agent-backend 'one))
+              (lambda (text _buffer)
+                (if (equal text "broken")
+                    (error "The terminal is gone")
+                  (push text sent))))
+        (agent-submit-when-unlocked
+         "unknown" buf (lambda (reason) (push reason failed))
+         (lambda () (error "No such chain")))
+        (agent-submit-when-unlocked
+         "broken" buf (lambda (reason) (push reason failed)))
+        (agent-submit-when-unlocked "fine" buf)
+        (agent-test-helper-set-anger-lock -1)
+        (agent--anger-lock-drain)
+        (should (equal sent '("fine")))
+        (should (equal failed '("The terminal is gone" "No such chain")))
+        (should-not agent--anger-lock-queue)))))
+
+(ert-deftest agent-test-deliver-refuses-while-the-anger-lock-is-active ()
+  "A delivery made while the lock is active is refused, to be tried again.
+The caller is told how long the lock has to run, and nothing is sent or
+held back.  The session's own reasons come first."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock 30
+      (should (string-match-p (concat "\\`" agent-test--lock-another "\\'")
+                              (agent-deliver buf "hi")))
+      (setq-local agent--session-state 'busy)
+      (should (equal (agent-deliver buf "hi") "session is busy"))
+      (setq-local agent--session-state 'awaiting-input)
+      (should-not sent)
+      (should-not agent--anger-lock-queue)
+      (agent-test-helper-set-anger-lock -1)
+      (should-not (agent-deliver buf "hi"))
+      (should (equal sent '("hi"))))))
+
+(ert-deftest agent-test-submit-for-command-waits-or-says-why-not ()
+  "A command's prompt waits for a short lock and is refused for a long one."
+  (agent-test--with-delivery-session (list :box t)
+    (agent-test-helper-with-anger-lock 600
+      (should (string-match-p
+               (concat "\\`Not sent: " agent-test--lock-another
+                       "; nothing was sent\\'")
+               (cadr (should-error (agent--submit-for-command "go" buf)
+                                   :type 'user-error))))
+      (should-not agent--anger-lock-queue)
+      (agent-test-helper-set-anger-lock 30)
+      (agent-test-helper-with-messages messages
+        (should (eq (agent--submit-for-command "go" buf) 'waiting))
+        (should (string-search "gets the prompt when it expires" messages)))
+      (should-not sent)
+      (agent-test-helper-set-anger-lock -1)
+      (agent--anger-lock-drain)
+      (should (equal sent '("go")))
+      (should (eq (agent--submit-for-command "more" buf) 'sent))
+      (should (equal sent '("more" "go"))))))
+
+(ert-deftest agent-test-process-review-file-waits-for-the-anger-lock ()
+  "The review prompt is held back while the lock is active, and says so."
+  (agent-test--with-delivery-session (list :box t)
+    (let* ((file (make-temp-file "agent-review" nil ".md"))
+           (agent-review-file-function (lambda (_) file))
+           (agent-review-process-prompt "process %s"))
+      (unwind-protect
+          (agent-test-helper-with-anger-lock 30
+            (cl-letf (((symbol-function 'display-buffer) #'ignore))
+              (agent-test-helper-with-messages messages
+                (agent-process-review-file buf)
+                (should-not (string-search "Asked" messages))
+                (should (string-search "The anger lock is active" messages))))
+            (should-not sent)
+            (agent-test-helper-set-anger-lock -1)
+            (agent--anger-lock-drain)
+            (should (equal sent (list (concat "process " file)))))
+        (delete-file file)))))
+
+(ert-deftest agent-test-only-known-senders-call-agent-submit ()
+  "No function of the package submits a prompt past the anger lock by mistake.
+`agent-submit' sends whatever the lock says, so only the functions that
+`agent-submit-when-unlocked' names may call it.  A new sender calls that
+function instead, or is added here with the reason it need not."
+  (should (equal (agent-test--agent-submit-callers)
+                 '(("agent-remote.el" "agent-remote--send")
+                   ("agent.el" "agent-deliver" "agent-submit-when-unlocked"
+                    "agent--anger-lock-send" "agent--exit-session")))))
+
+(defun agent-test--agent-submit-callers ()
+  "Return the functions of the package that call `agent-submit'.
+Each element is a file's name followed by its callers, in the file's
+order, and the files are in alphabetical order."
+  (let ((directory (file-name-directory (locate-library "agent.el")))
+        callers)
+    (dolist (file (directory-files directory nil "\\`agent[^/]*\\.el\\'"))
+      (with-temp-buffer
+        (insert-file-contents (expand-file-name file directory))
+        (let (names)
+          (while (re-search-forward "(agent-submit[ \n]" nil t)
+            (save-excursion
+              (re-search-backward "^(\\(?:cl-\\)?defun \\([^ \n]+\\)")
+              (push (match-string 1) names)))
+          (when names
+            (push (cons file (nreverse names)) callers)))))
+    (nreverse callers)))
+
+(ert-deftest agent-test-before-exit-command-waits-for-the-anger-lock ()
+  "A chain command due while the lock is active is sent when it expires.
+No stop event advances the chain meanwhile, and it then goes on as it
+does without a lock."
+  (agent-test--with-chain buf submitted exited nil
+    (let ((agent-before-exit-skill-names '("update-log" "session-retro"))
+          (agent-session-input-state-functions
+           (list (lambda (_buffer) (list :box t)))))
+      (agent-test-helper-with-anger-lock 30
+        (agent-test-helper-with-messages messages
+          (should-not (agent-run-skill-before-exit 'one buf))
+          (should (string-search
+                   "Waiting for the anger lock to start /update-log" messages)))
+        (should-not submitted)
+        (should (plist-get agent--before-exit :held))
+        (should-not (agent--before-exit-transition buf 'stop))
+        (should-not (agent--before-exit-transition buf 'step))
+        (should-not submitted)
+        (should (= (length (plist-get agent--before-exit :queue)) 1))
+        (agent-test-helper-set-anger-lock -1)
+        (agent--anger-lock-drain)
+        (should (equal submitted '("/update-log")))
+        (should-not (plist-get agent--before-exit :held))
+        (should (agent--before-exit-transition buf 'step))
+        (should (equal submitted '("/session-retro" "/update-log")))
+        (should-not exited)
+        (should (agent--before-exit-transition buf 'step))
+        (should exited)))))
+
+(ert-deftest agent-test-before-exit-stops-when-the-anger-lock-outlasts-the-wait ()
+  "A chain whose command cannot wait for the lock stops, with nothing sent.
+A warning says why and the stopped functions hear of it, so that the
+session is not left waiting for a command it never got."
+  (agent-test--with-chain buf submitted exited nil
+    (let* ((agent-before-exit-skill-names '("update-log"))
+           (stopped nil)
+           (warned nil)
+           (agent-before-exit-stopped-functions
+            (list (lambda (buffer detail) (push (list buffer detail) stopped)))))
+      (agent-test-helper-with-anger-lock 600
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (_type message &rest _) (push message warned))))
+          (should-not (agent-run-skill-before-exit 'one buf))
+          (should (plist-get agent--before-exit :held))
+          (agent--anger-lock-drain))
+        (should-not submitted)
+        (should-not agent--before-exit)
+        (should (= (length warned) 1))
+        (should (string-match-p
+                 (concat "update-log closeout stopped: " agent-test--lock-another
+                         "; nothing was sent\\'")
+                 (car warned)))
+        (should (eq (caar stopped) buf))
+        (should-not exited)))))
+
+(ert-deftest agent-test-before-exit-held-command-is-dropped-with-its-chain ()
+  "A command held back for the lock is not sent once its chain is cancelled.
+A chain started afresh holds its own command, and only that one is sent."
+  (agent-test--with-chain buf submitted exited nil
+    (let ((agent-before-exit-skill-names '("update-log"))
+          (agent-session-input-state-functions
+           (list (lambda (_buffer) (list :box t))))
+          warned)
+      (agent-test-helper-with-anger-lock 30
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (_type message &rest _) (push message warned))))
+          (should-not (agent-run-skill-before-exit 'one buf))
+          (agent-session-event buf 'user-submit)
+          (should-not agent--before-exit)
+          (setq-local agent--session-state 'awaiting-input)
+          (should-not (agent-run-skill-before-exit 'one buf))
+          (should (= (length agent--anger-lock-queue) 2))
+          (agent-test-helper-set-anger-lock -1)
+          (agent--anger-lock-drain))
+        (should (equal submitted '("/update-log")))
+        (should-not (plist-get agent--before-exit :held))
+        (should-not warned)
+        (should-not exited)))))
+
+(ert-deftest agent-test-before-exit-held-command-refused-stops-the-chain ()
+  "A held-back chain command that would go astray stops the chain instead."
+  (agent-test--with-chain buf submitted exited nil
+    (let ((agent-before-exit-skill-names '("update-log"))
+          (agent-session-input-state-functions
+           (list (lambda (_buffer) (list :dialog t))))
+          warned)
+      (agent-test-helper-with-anger-lock 30
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (_type message &rest _) (push message warned))))
+          (should-not (agent-run-skill-before-exit 'one buf))
+          (agent-test-helper-set-anger-lock -1)
+          (agent--anger-lock-drain))
+        (should-not submitted)
+        (should-not agent--before-exit)
+        (should (string-search "closeout stopped: a dialog is open"
+                               (car warned)))
+        (should-not exited)))))
+
 ;;;; A dialog before a session's first turn
 
 (defmacro agent-test--with-dialog-session (dialog buffer brief &rest body)

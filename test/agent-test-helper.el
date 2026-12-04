@@ -6,8 +6,8 @@
 ;; mocks, where it can fail, raise errors or start real processes.
 ;;
 ;; It also holds the fixtures more than one test file needs: a directory
-;; and an org file on disk, an agenda built from that file, and the
-;; messages a test issues.
+;; and an org file on disk, an agenda built from that file, the messages a
+;; test issues, and an anger lock of the tests' own.
 
 ;;; Code:
 
@@ -17,6 +17,10 @@
 (defvar org-agenda-files)
 (defvar org-agenda-sticky)
 (defvar org-agenda-window-setup)
+(defvar agent--anger-lock-queue)
+(defvar agent--anger-lock-timer)
+(declare-function agent--anger-lock-file "agent" ())
+(declare-function agent--anger-lock-drain "agent" ())
 (declare-function org-todo-list "org-agenda" (&optional arg))
 (declare-function org-tags-view "org-agenda" (&optional todo-only match))
 (declare-function org-agenda-quit "org-agenda" ())
@@ -66,6 +70,73 @@ temporary files go, which is also where the file of
                       (make-temp-file "agent-test" t))))
      (unwind-protect (progn ,@body)
        (delete-directory ,directory t))))
+
+;; The anger lock is the user's own state, kept under `XDG_STATE_HOME'.  A
+;; test that ran while his lock was active would have its prompts held
+;; back, so the tests are given a state directory that does not exist,
+;; which reads as no lock.  A test of the lock sets one of its own with
+;; `agent-test-helper-with-anger-lock'.
+(setenv "XDG_STATE_HOME"
+        (expand-file-name "agent-test-no-state" temporary-file-directory))
+
+(defvar agent-test-helper-anger-lock-delays nil
+  "Delays the code under test asked for before settling held-back prompts.
+Each is the first argument `run-at-time' was given for
+`agent--anger-lock-drain', the latest first.
+`agent-test-helper-with-anger-lock' binds this.")
+
+(defmacro agent-test-helper-with-anger-lock (seconds &rest body)
+  "Evaluate BODY with an anger lock of its own that expires in SECONDS.
+SECONDS is as `agent-test-helper-set-anger-lock' takes it, which also
+changes the lock within BODY.  No prompt is held back when BODY starts.
+The timer that settles held-back prompts is never started: its delay is
+pushed onto `agent-test-helper-anger-lock-delays', and BODY calls
+`agent--anger-lock-drain' itself.  Every other timer is started as it is
+outside this form, so put this inside a form that replaces
+`run-at-time', not around it."
+  (declare (indent 1) (debug (form body)))
+  `(agent-test-helper--call-with-anger-lock ,seconds (lambda () ,@body)))
+
+(defun agent-test-helper--call-with-anger-lock (seconds function)
+  "Call FUNCTION with an anger lock of its own that expires in SECONDS.
+See `agent-test-helper-with-anger-lock'."
+  (agent-test-helper-with-directory directory
+    (let ((process-environment
+           (cons (concat "XDG_STATE_HOME=" (directory-file-name directory))
+                 process-environment))
+          (agent--anger-lock-queue nil)
+          (agent--anger-lock-timer nil)
+          (agent-test-helper-anger-lock-delays nil)
+          (start-timer (symbol-function 'run-at-time)))
+      (agent-test-helper-set-anger-lock seconds)
+      (cl-letf (((symbol-function 'run-at-time)
+                 (lambda (time repeat function &rest arguments)
+                   (if (eq function #'agent--anger-lock-drain)
+                       (progn (push time agent-test-helper-anger-lock-delays)
+                              'held)
+                     (apply start-timer time repeat function arguments)))))
+        (funcall function)))))
+
+(defun agent-test-helper-set-anger-lock (seconds)
+  "Make the anger lock of the tests expire SECONDS from now.
+A negative number is a lock that has expired, nil removes the lock's
+file, and a string is written to that file as it stands.  Use this
+within `agent-test-helper-with-anger-lock', which gives the tests a lock
+file of their own."
+  (let ((file (agent--anger-lock-file)))
+    (if (null seconds)
+        (delete-file file)
+      (make-directory (file-name-directory file) t)
+      (write-region (if (stringp seconds)
+                        seconds
+                      (number-to-string (+ (float-time) seconds)))
+                    nil file nil 'silent))))
+
+(defun agent-test-helper-anger-lock-text ()
+  "Return what the file of the tests' anger lock holds."
+  (with-temp-buffer
+    (insert-file-contents (agent--anger-lock-file))
+    (buffer-string)))
 
 (defmacro agent-test-helper-with-org-file (contents &rest body)
   "Evaluate BODY in a buffer visiting a new org file holding CONTENTS.

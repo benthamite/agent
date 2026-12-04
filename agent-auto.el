@@ -788,7 +788,8 @@ buffer has unsaved edits is left for a later search."
 (defun agent-auto--consider (file marker)
   "Start the task at MARKER in FILE if it may be started.
 A ready task that records a session is checked for that session
-instead; see `agent-auto--check-missing'."
+instead; see `agent-auto--check-missing'.  No task is started while the
+anger lock is active; see `agent-auto--lock-allows-start-p'."
   (unwind-protect
       (when-let* ((buffer (marker-buffer marker))
                   ((eq (agent-auto--editable-buffer file) buffer)))
@@ -799,9 +800,21 @@ instead; see `agent-auto--check-missing'."
              (if-let* ((recorded (org-entry-get
                                   nil agent-auto-session-property)))
                  (agent-auto--check-missing file recorded)
-               (when-let* ((directory (agent-auto--eligible-directory)))
+               (when-let* (((agent-auto--lock-allows-start-p))
+                           (directory (agent-auto--eligible-directory)))
                  (agent-auto--start file directory)))))))
     (set-marker marker nil)))
+
+(defun agent-auto--lock-allows-start-p ()
+  "Return non-nil unless the anger lock would block a new session's brief.
+A session started while that lock is active has its brief blocked by its
+hook, and the task would record a session that was given nothing.  The
+task stays ready instead and is considered again on a later search.
+The reason is logged."
+  (let ((reason (agent-anger-lock-refusal)))
+    (when reason
+      (agent-auto--log "No task is started: %s" reason))
+    (not reason)))
 
 (defun agent-auto--ready-task-p ()
   "Return non-nil when point is on an open TODO that carries the ready tag."
@@ -3010,16 +3023,36 @@ session ran in, when it is recorded, else the task's own."
 (defun agent-auto--answer-running (buffer message)
   "Submit MESSAGE to the running session BUFFER; return nil, or why not.
 It is submitted as a program submits text, which is not the user's own
-submission: see `agent-auto--attend'."
+submission: see `agent-auto--attend'.  While the anger lock is active
+MESSAGE is held back until it expires, as `agent-submit-when-unlocked'
+describes, and nil is returned all the same.  A lock that would outlast
+the wait is a reason, with nothing sent.  A held-back MESSAGE that is
+not sent after all goes to `agent-auto--answer-not-sent'."
   (or (agent-send-refusal buffer)
+      (agent-anger-lock-wait-refusal)
       (let ((file (agent-auto--new-decision-file)))
         (agent-auto--forget-decision-file buffer)
         (with-current-buffer buffer
           (setq agent-auto--decision-file file))
-        (agent-submit (agent-auto--join
-                       message (agent-auto--decision-instructions file))
-                      buffer)
+        (agent-submit-when-unlocked
+         (agent-auto--join message (agent-auto--decision-instructions file))
+         buffer
+         (lambda (reason) (agent-auto--answer-not-sent buffer reason)))
         nil)))
+
+(defun agent-auto--answer-not-sent (buffer reason)
+  "Report that the message held back for session BUFFER was not sent.
+REASON says why.  The decision being carried out on the session's task,
+if there is one, is put back as open, and a warning names the session."
+  (when-let* (((buffer-live-p buffer))
+              (link (buffer-local-value 'agent-auto--link buffer)))
+    (agent-auto--decision-put-back link "not sent: " reason))
+  (display-warning
+   'agent-auto
+   (format "The message for %s was not sent: %s"
+           (if (buffer-live-p buffer) (buffer-name buffer) "a closed session")
+           reason)
+   :warning))
 
 (defun agent-auto--answer-resumed (task message)
   "Resume the session TASK records with MESSAGE; return nil, or why not.
@@ -3382,13 +3415,20 @@ Only a decision being carried out is changed."
 (defun agent-auto--decision-not-started (link reason)
   "Put back as open the decision of LINK's task, its session not started.
 REASON says why.  Only a decision being carried out is put back."
+  (agent-auto--decision-put-back link "start failed: " reason))
+
+(defun agent-auto--decision-put-back (link what reason)
+  "Put back as open the decision being carried out on LINK's task.
+WHAT says what went wrong, as \"start failed: \" does, and REASON says
+why; together they are recorded on the decision.  A decision that is not
+being carried out is left alone."
   (agent-auto--edit-task
    link
    (lambda ()
      (when-let* ((record (agent-decision-read))
                  ((equal (agent-decision-state record) "carrying-out")))
        (agent-decision-write
-        (agent-decision-reopen record (concat "start failed: " reason)))
+        (agent-decision-reopen record (concat what reason)))
        (message "agent-auto: the answer was not carried out (%s); the decision is open again"
                 reason)))
    t))
