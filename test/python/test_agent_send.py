@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -169,6 +171,8 @@ class DeliveryTests(unittest.TestCase):
         self.expressions = []
         self.seen_prompt_modes = []
         patches = [
+            # No test reads the user's real anger lock.
+            mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.tmp.name + "/state"}),
             mock.patch.object(session, "actor_identity", return_value=dict(self.identity)),
             mock.patch.object(session, "agent_transcript_path",
                               return_value=str(self.transcript)),
@@ -266,6 +270,70 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn(f"{target['buffer']} refused the message: a dialog is open; "
                       "nothing was sent", stderr.getvalue())
 
+    def test_message_blocked_by_the_anger_lock_is_not_delivered(self):
+        lock_dir = Path(self.tmp.name) / "state" / "anger-lock"
+        lock_dir.mkdir(parents=True)
+
+        def stamp(when):
+            return datetime.fromtimestamp(when, timezone.utc).isoformat(
+                timespec="milliseconds").replace("+00:00", "Z")
+
+        def hook_blocks(expr):
+            # The recipient's hook logs its verdict; Codex records an empty turn.
+            self.expressions.append(expr)
+            now = time.time()
+            with (lock_dir / "log.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"t": now, "agent": "codex", "session": "sid",
+                                         "angry": False, "locked": True}) + "\n")
+            with self.transcript.open("a", encoding="utf-8") as stream:
+                for when, payload in (
+                        (now - 0.5, {"type": "task_started", "turn_id": "turn-1"}),
+                        (now + 1.0, {"type": "task_complete", "turn_id": "turn-1",
+                                     "last_agent_message": None})):
+                    stream.write(json.dumps({"timestamp": stamp(when), "type": "event_msg",
+                                             "payload": payload}) + "\n")
+            return "submitted"
+        prompt = agent_send.compose("hi", sender="me", cwd="/c", message_id="agent-send-x1")
+        with mock.patch.object(session, "run_emacs_eval", side_effect=hook_blocks):
+            with self.assertRaises(session.AngerLockBlocked) as raised:
+                agent_send.deliver(dict(self.identity), prompt, "agent-send-x1", 5)
+        self.assertTrue(raised.exception.dispatched)
+        self.assertEqual(len(self.expressions), 1)
+
+    def test_message_is_not_sent_into_a_lock_that_outlasts_the_wait(self):
+        lock_dir = Path(self.tmp.name) / "state" / "anger-lock"
+        lock_dir.mkdir(parents=True)
+        (lock_dir / "locked-until").write_text(f"{time.time() + 3600}\n", encoding="utf-8")
+        with self.assertRaises(session.AngerLockBlocked) as raised:
+            self.send("hi", lambda text: text)
+        self.assertFalse(raised.exception.dispatched)
+        self.assertEqual(self.expressions, [])
+
+    def test_anger_lock_outcomes_exit_one_and_say_nothing_arrived(self):
+        target = SESSIONS[0]
+        outcomes = (
+            (session.AngerLockBlocked("blocked by the anger lock; not delivered", dispatched=True),
+             f"{target['buffer']} did not receive the message"),
+            (session.AngerLockBlocked("the anger lock is active for another 300 s; "
+                                      "nothing was sent", dispatched=False),
+             f"not sent to {target['buffer']}"),
+        )
+        for error, expected in outcomes:
+            stderr = io.StringIO()
+            with self.subTest(dispatched=error.dispatched), \
+                 mock.patch.object(agent_send, "list_sessions", return_value=SESSIONS[:3]), \
+                 mock.patch.object(agent_send, "confirmed_identity", return_value=dict(target)), \
+                 mock.patch.object(agent_send, "deliver", side_effect=error), \
+                 mock.patch.object(agent_send.sys, "stdin", io.TextIOWrapper(io.BytesIO(b"hi\n"))), \
+                 mock.patch.object(agent_send.sys, "stderr", stderr), \
+                 mock.patch.dict(os.environ, {"CLAUDE_BUFFER_NAME": "", "CODEX_BUFFER_NAME": ""}):
+                status = agent_send.main([target["buffer"]])
+                self.assertEqual(status, 1)
+                self.assertIn(expected, stderr.getvalue())
+                self.assertIn(str(error), stderr.getvalue())
+                self.assertIn("once the lock has expired", stderr.getvalue())
+                self.assertNotIn("UNCONFIRMED", stderr.getvalue())
+
     def test_identity_change_before_send_is_a_refusal(self):
         target = dict(self.identity)
         changed = {**self.identity, "session_id": "other"}
@@ -330,7 +398,7 @@ class CommandLineTests(unittest.TestCase):
         result = self.run_cli("--help")
         self.assertEqual(result.returncode, 0)
         for phrase in ("--list", "stdin", "not typed by the user", "UNCONFIRMED", "never resends",
-                       "Remote Control"):
+                       "Remote Control", "blocked by the anger lock; not delivered"):
             self.assertIn(phrase.lower(), " ".join(result.stdout.lower().split()))
 
     def test_list_marks_this_session_and_states(self):

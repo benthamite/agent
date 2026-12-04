@@ -38,7 +38,10 @@ contract.
 3. Exit 0 means the recipient's transcript recorded the message. Exit 3 means
    it was submitted but not confirmed: do not resend. Check its transcript
    (`live-session-status`) and tell the user if it matters. Exit 1 means
-   nothing was sent.
+   the recipient got nothing, and the error says why. When it names the
+   anger lock (the tool waits up to a minute for an active lock, never sends
+   into one, and reports a message the lock blocked as not delivered), send
+   the message again once the lock has expired.
 
 ## Rules
 

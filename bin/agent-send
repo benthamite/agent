@@ -93,11 +93,22 @@ Delivery
   composer. It never resends. Check with `agent-send --list`
   or the recipient's transcript before deciding anything else.
 
+Anger lock
+  The anger lock is a prompt hook of the user's: while it is active, every
+  session's hook blocks every prompt, this message included. agent-send
+  waits up to 60 seconds for an active lock to expire before sending and
+  never sends into it; when the lock would last longer, nothing is sent. If
+  the lock is set right after that wait and the recipient's hook blocks the
+  message, agent-send says "blocked by the anger lock; not delivered", but
+  only when the lock's own log and the recipient's transcript both prove
+  it. In both cases the recipient got nothing: send the message again once
+  the lock has expired. agent-send never changes the lock.
+
 --wait SECONDS
   How long to wait for the transcript receipt (default 30).
 
-Exit status: 0 delivered and confirmed; 1 refused or failed before sending;
-3 sent but delivery unconfirmed.
+Exit status: 0 delivered and confirmed; 1 not delivered: refused, failed
+before sending, or stopped by the anger lock; 3 sent but delivery unconfirmed.
 
 Scope: only sessions running in this machine's Emacs through agent.el. Cloud
 or Remote Control sessions, plain terminal CLIs and subagents are not
@@ -281,7 +292,8 @@ def deliver(identity: dict[str, Any], prompt: str, message_id: str,
     """Submit PROMPT once; return the transcript that records it.
 
     Raise session.EmacsClientError when the submit may have happened but
-    could not be confirmed.
+    could not be confirmed, and session.AngerLockBlocked when the anger lock
+    kept the prompt from the recipient.
     """
     transcript = identity.get("transcript")
     offset = transcript_offset(transcript)
@@ -366,6 +378,16 @@ def main(argv: list[str] | None = None) -> int:
         # Raised only by deliver(), so TARGET is resolved.
         print(f"agent-send: {target['buffer']} refused the message: {error}; "
               "nothing was sent", file=sys.stderr)
+        return 1
+    except session.AngerLockBlocked as error:
+        # Raised only by deliver(), so TARGET and MESSAGE_ID are set.
+        if error.dispatched:
+            print(f"agent-send: {target['buffer']} did not receive the message "
+                  f"(id {message_id}): {error}. It was not resent; send it again "
+                  "once the lock has expired.", file=sys.stderr)
+        else:
+            print(f"agent-send: not sent to {target['buffer']}: {error}. "
+                  "Send it again once the lock has expired.", file=sys.stderr)
         return 1
     except session.EmacsClientError as error:
         print(f"agent-send: Emacs request failed before sending: {error}", file=sys.stderr)

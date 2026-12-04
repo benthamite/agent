@@ -16,10 +16,12 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import os
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,16 @@ VALID_BACKENDS = {"claude-code", "codex"}
 DELIVERY_INITIAL_WAIT_SECONDS = 20.0
 DELIVERY_RETRY_WAIT_SECONDS = 8.0
 DELIVERY_POLL_SECONDS = 0.1
+# The longest a send waits for an active anger lock to expire.  A lock that
+# would outlast it fails the send at once, before anything is sent.
+ANGER_LOCK_WAIT_SECONDS = 60.0
+ANGER_LOCK_BLOCKED_MESSAGE = "blocked by the anger lock; not delivered"
+# How the anger lock's log names each backend.
+ANGER_LOCK_AGENTS = {"claude-code": "claude", "codex": "codex"}
+# Tolerance when a time in the lock's log is compared with a transcript time.
+ANGER_LOCK_CLOCK_SLACK_SECONDS = 1.0
+# The longest from the start of a hook run to the CLI's record of its verdict.
+ANGER_LOCK_HOOK_SECONDS = 60.0
 
 
 class EmacsClientError(RuntimeError):
@@ -40,6 +52,19 @@ class DeliveryRefused(Exception):
 
     The message is the reason it gave, such as "input box holds unsent text".
     """
+
+
+class AngerLockBlocked(Exception):
+    """The anger lock kept the prompt from the session, which never received it.
+
+    `dispatched' is False when the lock would have outlasted the wait for it,
+    so nothing was sent, and True when the prompt was sent and the session's
+    own hook provably blocked it (see `anger_lock_blocked').
+    """
+
+    def __init__(self, message: str, *, dispatched: bool) -> None:
+        super().__init__(message)
+        self.dispatched = dispatched
 
 
 REFUSED_PREFIX = "refused: "
@@ -224,6 +249,12 @@ def send_return_to_agent(
     expected_identity: dict[str, Any] | None = None,
     expected_prompt_sha256: str | None = None,
 ) -> None:
+    """Submit the prompt waiting in BUFFER's composer.
+
+    Return submits a prompt like any other send, so this waits for an active
+    anger lock first and raises AngerLockBlocked, with nothing sent, when the
+    lock would outlast the wait.
+    """
     if backend not in VALID_BACKENDS:
         raise SystemExit("--backend must be claude-code or codex")
     prompt_guard = ""
@@ -246,6 +277,7 @@ def send_return_to_agent(
       (error "agent return dispatch did not resolve a live buffer"))
     (princ "submitted")))
 '''
+    wait_for_anger_lock()
     returned = run_emacs_eval(expr)
     if returned != "submitted":
         raise SystemExit(f"unexpected return-submit result: {returned!r}")
@@ -570,16 +602,254 @@ def _wait_for_delivery(
     timeout: float,
     *,
     expected_prompt_sha256: str | None = None,
+    stop: Any = None,
 ) -> bool:
+    """Poll TRANSCRIPT until the prompt is recorded past OFFSET or TIMEOUT passes.
+
+    STOP, when given, is called after each check that found no receipt; when
+    it returns true the wait ends at once, undelivered.
+    """
     deadline = time.monotonic() + timeout
     while True:
         if _marker_delivered(transcript, offset, marker,
                              expected_prompt_sha256=expected_prompt_sha256):
             return True
+        if stop is not None and stop():
+            return False
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
         time.sleep(min(DELIVERY_POLL_SECONDS, remaining))
+
+
+# The anger lock is a UserPromptSubmit hook that Claude Code and Codex sessions
+# can share.  While its lock file names a time in the future, the hook blocks
+# every prompt submitted to any session, an automated one included, and the
+# CLI drops the prompt without recording it as a user message.  The hook keeps
+# two files in one directory: `locked-until' (the expiry, in epoch seconds)
+# and `log.jsonl' (one line per prompt it judged: `t', the time the hook
+# started; `agent'; `session'; and `locked' or `angry', true when it blocked
+# the prompt).  Nothing here writes to either file.  Where the hook is not
+# installed the files do not exist, so nothing waits and nothing matches.
+
+
+def anger_lock_dir() -> Path:
+    """Return the directory of the anger lock's files, as its hook resolves it."""
+    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "anger-lock"
+
+
+def anger_lock_remaining() -> float:
+    """Return the seconds the anger lock still has to run; 0 when it is not set.
+
+    An unreadable lock file means no lock, as it does to the hook itself.
+    """
+    try:
+        until = float((anger_lock_dir() / "locked-until").read_text().strip())
+    except (OSError, ValueError):
+        return 0.0
+    return max(0.0, until - time.time())
+
+
+def wait_for_anger_lock(timeout: float | None = None) -> float:
+    """Wait until the anger lock has expired; return the seconds waited.
+
+    A prompt sent while the lock is active is blocked by the session's hook,
+    so every send waits here first.  This only reads the lock's expiry and
+    sleeps; it never changes the lock.  When the lock would outlast TIMEOUT
+    (default ANGER_LOCK_WAIT_SECONDS), raise AngerLockBlocked at once, with
+    nothing sent, instead of waiting for a send that cannot happen.
+    """
+    limit = ANGER_LOCK_WAIT_SECONDS if timeout is None else timeout
+    started = time.monotonic()
+    while True:
+        remaining = anger_lock_remaining()
+        waited = time.monotonic() - started
+        if remaining <= 0:
+            return waited
+        if waited + remaining > limit:
+            left = f"another {math.ceil(remaining)} s" if math.isfinite(remaining) else "an unbounded time"
+            raise AngerLockBlocked(
+                f"the anger lock is active for {left}; nothing was sent", dispatched=False)
+        time.sleep(remaining)
+
+
+def _anger_lock_log_size() -> int:
+    try:
+        return (anger_lock_dir() / "log.jsonl").stat().st_size
+    except OSError:
+        return 0
+
+
+def _anger_lock_verdicts(
+    session_id: str, backend: str, since: float, log_offset: int = 0,
+) -> list[tuple[float, bool]] | None:
+    """Return (time, blocked) for each prompt of SESSION_ID the hook judged from SINCE on.
+
+    Only the log past LOG_OFFSET is read.  None means the log gives no
+    evidence either way: it is missing, was cut short, ends in a partial
+    line, or holds a damaged line about this session.  Only the `t',
+    `agent', `session', `locked' and `angry' fields are used; the log can
+    hold prompt text, which is never kept.
+    """
+    try:
+        with (anger_lock_dir() / "log.jsonl").open("rb") as stream:
+            if log_offset > os.fstat(stream.fileno()).st_size:
+                return None
+            stream.seek(log_offset)
+            data = stream.read()
+    except OSError:
+        return None
+    if data and not data.endswith(b"\n"):
+        return None
+    verdicts = []
+    for line in data.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
+            if session_id.encode("utf-8") in line:
+                return None
+            continue
+        if (not isinstance(entry, dict) or entry.get("session") != session_id
+                or entry.get("agent") != ANGER_LOCK_AGENTS[backend]):
+            continue
+        stamp = entry.get("t")
+        if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
+                or not math.isfinite(stamp)):
+            return None
+        if stamp >= since:
+            verdicts.append((float(stamp),
+                             entry.get("locked") is True or entry.get("angry") is True))
+    return verdicts
+
+
+def _record_time(obj: dict[str, Any]) -> float | None:
+    """Return a transcript record's `timestamp' in epoch seconds, or None."""
+    value = obj.get("timestamp")
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.timestamp() if parsed.tzinfo is not None else None
+
+
+# Codex events that show a turn took a prompt or reached the model.
+_CODEX_TURN_ACTIVITY = {
+    "agent_message", "agent_reasoning", "turn_aborted", "item_started",
+    "item_completed", "error", "user_message", "token_count",
+}
+
+
+def _codex_unanswered_turns(records: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """Return the (start, end) times of Codex turns that ended with nothing in them.
+
+    Codex records a prompt its hook blocked as a turn that starts, writes
+    only the context it gives every turn (developer and user-role context
+    messages, tool declarations, settings) and completes with no reply: no
+    user message of the prompt, no model request, no error (observed with
+    codex-cli 0.173.0, 2026-12-04).  Any other response item, and any event
+    in _CODEX_TURN_ACTIVITY, shows a turn that was not blocked.
+    """
+    turns = []
+    current = None
+    for obj in records:
+        payload = obj.get("payload")
+        payload = payload if isinstance(payload, dict) else {}
+        kind = payload.get("type")
+        if obj.get("type") == "event_msg" and kind == "task_started":
+            current = {"id": payload.get("turn_id"), "start": _record_time(obj), "quiet": True}
+        elif current is None:
+            continue
+        elif obj.get("type") == "event_msg" and kind == "task_complete":
+            end = _record_time(obj)
+            if (current["quiet"] and current["start"] is not None and end is not None
+                    and isinstance(current["id"], str) and current["id"]
+                    and payload.get("turn_id") == current["id"]
+                    and payload.get("last_agent_message") is None
+                    and payload.get("error") is None):
+                turns.append((current["start"], end))
+            current = None
+        elif obj.get("type") == "response_item":
+            if not (kind == "additional_tools"
+                    or (kind == "message" and payload.get("role") in ("developer", "user"))):
+                current["quiet"] = False
+        elif obj.get("type") == "event_msg" and kind in _CODEX_TURN_ACTIVITY:
+            current["quiet"] = False
+    return turns
+
+
+def _claude_blocked_notices(records: list[dict[str, Any]]) -> list[float]:
+    """Return the times of Claude Code's records of a prompt that a hook blocked.
+
+    Claude Code writes a `system' record whose `promptSubmitEnding.ending.kind'
+    is `blocked_by_hook' (observed with Claude Code 2.1.333, 2026-12-03).
+    """
+    times = []
+    for obj in records:
+        ending = obj.get("promptSubmitEnding")
+        ending = ending.get("ending") if isinstance(ending, dict) else None
+        if (obj.get("type") == "system" and isinstance(ending, dict)
+                and ending.get("kind") == "blocked_by_hook"):
+            stamp = _record_time(obj)
+            if stamp is not None:
+                times.append(stamp)
+    return times
+
+
+def anger_lock_blocked(
+    session_id: str | None,
+    backend: str,
+    transcript: Path | str | None,
+    offset: int,
+    marker: str,
+    *,
+    since: float,
+    log_offset: int = 0,
+) -> bool:
+    """Return whether the anger lock provably blocked the prompt bearing MARKER.
+
+    A missing receipt proves nothing.  This is true only on positive evidence
+    from both the lock and the session, all of it past the pre-submit
+    boundary:
+    - the lock's log holds a verdict for SESSION_ID, at or after SINCE (a
+      time no later than the dispatch), that blocked a prompt, and none
+      that let a prompt of that session through;
+    - the session's transcript past OFFSET records the block at the time of
+      such a verdict: Claude Code's notice of a prompt blocked by a hook, or
+      a Codex turn that started, held no prompt and no model activity, and
+      completed;
+    - the transcript past OFFSET records no prompt bearing MARKER, neither
+      as a user message nor as a prompt the session queued.  Claude Code can
+      queue a prompt before it runs the hook; that record counts as a
+      receipt (see `_marker_delivered'), so a block after it is not
+      recognized here.
+    Unreadable, incomplete or unrecognized evidence is no evidence: false.
+    Pass LOG_OFFSET, the log's size before the dispatch, to read only what
+    the hook wrote since.
+    """
+    if not session_id or transcript is None or backend not in ANGER_LOCK_AGENTS:
+        return False
+    verdicts = _anger_lock_verdicts(session_id, backend, since, log_offset)
+    if not verdicts or not all(blocked for _, blocked in verdicts):
+        return False
+    try:
+        records = _evidence_records(transcript, offset)
+    except EmacsClientError:
+        return False
+    if any(text is not None and marker in text for obj in records
+           for text in (_user_message_text(obj), _queued_message_text(obj))):
+        return False
+    slack = ANGER_LOCK_CLOCK_SLACK_SECONDS
+    if backend == "codex":
+        turns = _codex_unanswered_turns(records)
+        return any(start - slack <= stamp <= end + slack
+                   for stamp, _ in verdicts for start, end in turns)
+    notices = _claude_blocked_notices(records)
+    return any(stamp - slack <= notice <= stamp + ANGER_LOCK_HOOK_SECONDS
+               for stamp, _ in verdicts for notice in notices)
 
 
 def submit_to_agent(
@@ -605,6 +875,14 @@ def submit_to_agent(
     dialog would take it as keystrokes, and text left unsent in the input
     box would join it.  When it refuses, nothing is sent and DeliveryRefused
     carries its reason.
+
+    The anger lock blocks every prompt submitted while it is active, so the
+    dispatch first waits for it to expire (`wait_for_anger_lock').  A lock
+    that would outlast the wait, or a prompt the session's hook provably
+    blocked all the same (`anger_lock_blocked'), raises AngerLockBlocked:
+    the session did not receive the prompt.  That proof needs
+    EXPECTED_IDENTITY's session id; without one, and whenever the evidence
+    is short of proof, an unacknowledged delivery stays uncertain as before.
     """
     fn = _submit_function(backend)
     if transcript is None and (
@@ -617,6 +895,17 @@ def submit_to_agent(
             and str(Path(transcript).resolve()) != expected_identity["transcript"]):
         raise EmacsClientError("dispatch transcript does not match expected actor identity")
     prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    session_id = expected_identity.get("session_id") if expected_identity else None
+    wait_for_anger_lock()
+    # Only what the lock's hook logs from here on can be about this dispatch.
+    lock_log_offset = _anger_lock_log_size()
+    dispatched_at = time.time()
+
+    def blocked() -> bool:
+        return anger_lock_blocked(
+            session_id, backend, transcript, transcript_offset, delivery_marker,
+            since=dispatched_at, log_offset=lock_log_offset)
+
     fd, temporary = tempfile.mkstemp(prefix="agent-orch-prompt-", suffix=".txt")
     prompt_path = Path(temporary)
     try:
@@ -680,11 +969,14 @@ def submit_to_agent(
         delivery_marker,
         DELIVERY_INITIAL_WAIT_SECONDS,
         expected_prompt_sha256=prompt_sha256,
+        stop=blocked,
     ):
         if expected_identity is not None and not _same_actor(
                 expected_identity, actor_identity(buffer)):
             raise EmacsClientError("actor identity changed during acknowledgement")
         return str(Path(transcript).resolve())
+    if blocked():
+        raise AngerLockBlocked(ANGER_LOCK_BLOCKED_MESSAGE, dispatched=True)
     if one_pass:
         raise EmacsClientError(
             "implementation delivery was not independently acknowledged; "
@@ -696,15 +988,23 @@ def submit_to_agent(
             "submission returned without delivery acknowledgement and the exact "
             "pending prompt could not be proved in the composer"
         )
-    send_return_to_agent(buffer, backend, expected_identity=expected_identity,
-                         expected_prompt_sha256=prompt_sha256)
+    try:
+        send_return_to_agent(buffer, backend, expected_identity=expected_identity,
+                             expected_prompt_sha256=prompt_sha256)
+    except AngerLockBlocked as error:
+        # The prompt is already in the composer, so this is not "nothing sent".
+        raise EmacsClientError(
+            f"the prompt waits unsubmitted in the composer: {error}") from None
     if not _wait_for_delivery(
         transcript,
         transcript_offset,
         delivery_marker,
         DELIVERY_RETRY_WAIT_SECONDS,
         expected_prompt_sha256=prompt_sha256,
+        stop=blocked,
     ):
+        if blocked():
+            raise AngerLockBlocked(ANGER_LOCK_BLOCKED_MESSAGE, dispatched=True)
         raise EmacsClientError(
             "submission delivery was not acknowledged after retrying only the "
             "submit keystroke"
