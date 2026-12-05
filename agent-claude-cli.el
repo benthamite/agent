@@ -73,30 +73,55 @@ default configuration.  Returns the token string, or nil when the
 account is not OAuth-authenticated (for example an API-key account,
 whose OAuth store is an empty `{}').  Warns once only when the Keychain
 read itself fails, since a failed read—not a missing subscription
-login—is what signals a CLI-convention change.
-
-Runs `security' from `temporary-file-directory': callers such as the
-usage-poller timer can fire with `default-directory' naming a deleted
-worktree, and `call-process' signals `file-missing' when asked to spawn
-there."
+login—is what signals a CLI-convention change.  The warning gives the
+exit status and error output of `security', never what it printed on
+standard output, which is the secret."
   (let* ((service (agent-claude-cli-keychain-service config-dir))
-         (default-directory temporary-file-directory)
-         (raw (string-trim
-               (with-output-to-string
-                 (with-current-buffer standard-output
-                   (call-process "security" nil t nil
-                                 "find-generic-password"
-                                 "-s" service "-w")))))
+         (read (agent-claude-cli--keychain-read service))
          (parsed (condition-case nil
-                     (json-parse-string raw :object-type 'plist)
+                     (json-parse-string (plist-get read :output)
+                                        :object-type 'plist)
                    (json-error 'unreadable))))
     (if (eq parsed 'unreadable)
         (progn
           (agent-claude-cli--warn-once
            (list 'oauth service)
-           "no OAuth credentials in Keychain service %s" service)
+           "no OAuth credentials in Keychain service %s (security exited %s: %s)"
+           service (plist-get read :status)
+           (let ((err (plist-get read :error)))
+             (if (string-empty-p err) "no error output" err)))
           nil)
       (plist-get (plist-get parsed :claudeAiOauth) :accessToken))))
+
+(defun agent-claude-cli--keychain-read (service)
+  "Read the password of Keychain SERVICE with `security'.
+Return a plist: `:output', the trimmed standard output; `:status', the
+exit status; and `:error', the trimmed error output.  The error output
+is kept apart so that a message from `security' is never parsed as the
+secret.
+
+Runs `security' from `temporary-file-directory': callers such as the
+usage-poller timer can fire with `default-directory' naming a deleted
+worktree, and `call-process' signals `file-missing' when asked to spawn
+there."
+  (let ((default-directory temporary-file-directory)
+        (errfile (make-temp-file "agent-claude-cli-security-err-")))
+    (unwind-protect
+        (let* ((status nil)
+               (output (with-output-to-string
+                         (with-current-buffer standard-output
+                           (setq status
+                                 (call-process "security" nil
+                                               (list t errfile) nil
+                                               "find-generic-password"
+                                               "-s" service "-w"))))))
+          (list :output (string-trim output)
+                :status status
+                :error (string-trim
+                        (with-temp-buffer
+                          (insert-file-contents errfile)
+                          (buffer-string)))))
+      (delete-file errfile))))
 
 (defun agent-claude-cli-keychain-service (config-dir)
   "Return the macOS Keychain service name for CONFIG-DIR.

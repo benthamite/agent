@@ -147,6 +147,39 @@ This is the CLI-convention-break signal the warning exists to surface."
     (should (null (agent-claude-cli-oauth-token "/tmp/acct")))
     (should (= (length warnings) 1))))
 
+(ert-deftest agent-claude-cli-test-oauth-token-keeps-error-output-apart ()
+  "Error output of `security' is not parsed as the credentials.
+Before, it went into the parsed text, so any message from `security'
+looked like missing credentials and the warning did not say why."
+  (let ((agent-claude-cli--warned nil)
+        (warnings nil))
+    (cl-letf (((symbol-function 'call-process)
+               (lambda (_program _infile destination &rest _args)
+                 (insert "{\"claudeAiOauth\":{\"accessToken\":\"tok-123\"}}")
+                 (with-temp-file (cadr destination)
+                   (insert "security: keychain notice\n"))
+                 0))
+              ((symbol-function 'display-warning)
+               (lambda (&rest args) (push args warnings))))
+      (should (equal (agent-claude-cli-oauth-token "/tmp/acct") "tok-123"))
+      (should (null warnings)))))
+
+(ert-deftest agent-claude-cli-test-oauth-token-warning-names-cause ()
+  "A failed read warns with the exit status and error output of `security'."
+  (let ((agent-claude-cli--warned nil)
+        (warnings nil))
+    (cl-letf (((symbol-function 'call-process)
+               (lambda (_program _infile destination &rest _args)
+                 (with-temp-file (cadr destination)
+                   (insert "security: SecKeychainSearchCopyNext: not found\n"))
+                 44))
+              ((symbol-function 'display-warning)
+               (lambda (&rest args) (push args warnings))))
+      (should (null (agent-claude-cli-oauth-token "/tmp/acct")))
+      (should (= (length warnings) 1))
+      (should (string-match-p "exited 44: security: SecKeychainSearchCopyNext"
+                              (apply #'format (cdr (car warnings))))))))
+
 ;;;; Transcript history
 
 (defmacro agent-claude-cli-test--with-transcript (spec &rest body)
