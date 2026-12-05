@@ -907,6 +907,25 @@ which the writer finishes, sees valid JSON.  No warning is emitted."
             (should (null agent-claude-cli--warned))))
       (delete-file path))))
 
+(ert-deftest agent-claude-cli-test-read-claude-json-ignores-caller-coding ()
+  "Read a UTF-8 file correctly even when the caller binds a binary coding.
+On 3 Dec 2026 every account's valid `.claude.json' was reported invalid
+because the read ran where `coding-system-for-read' was `binary', so its
+non-ASCII text did not decode."
+  (let ((path (make-temp-file "claude-json" nil ".json"))
+        (agent-claude-cli--warned nil))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'utf-8))
+            (with-temp-file path (insert "{\"name\": \"Pablo \u00f1 \u2014\"}")))
+          (cl-letf (((symbol-function 'sleep-for) #'ignore))
+            (let* ((coding-system-for-read 'binary)
+                   (result (agent-claude-cli-read-claude-json path)))
+              (should (hash-table-p result))
+              (should (equal (gethash "name" result) "Pablo \u00f1 \u2014"))
+              (should (null agent-claude-cli--warned)))))
+      (delete-file path))))
+
 (ert-deftest agent-claude-cli-test-read-claude-json-invalid-warns-once ()
   "A persistently invalid file warns once, with a snapshot, and returns nil."
   (let ((path (make-temp-file "claude-json" nil ".json" "{\"a\": "))

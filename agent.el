@@ -4064,7 +4064,8 @@ The result is a plist whose `:status' is `success', `no-op',
       '(:status missing :message "no receipt file was written")
     (condition-case err
         (let* ((data (with-temp-buffer
-                       (insert-file-contents file)
+                       (let ((coding-system-for-read 'utf-8))
+                         (insert-file-contents file))
                        (json-parse-buffer :object-type 'plist
                                           :array-type 'list
                                           :null-object nil

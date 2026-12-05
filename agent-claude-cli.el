@@ -962,7 +962,8 @@ corruption.  Return nil if the copy fails."
   "Parse the JSON file at PATH, returning nil on any read or parse error."
   (condition-case nil
       (with-temp-buffer
-        (insert-file-contents path)
+        (let ((coding-system-for-read 'utf-8))
+          (insert-file-contents path))
         (json-parse-buffer))
     (error nil)))
 

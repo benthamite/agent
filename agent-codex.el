@@ -467,7 +467,8 @@ request fails.  This is the Codex backend's `:usage-fetch' slot."
               ((file-readable-p file)))
     (condition-case nil
         (let* ((json (with-temp-buffer
-                       (insert-file-contents file)
+                       (let ((coding-system-for-read 'utf-8))
+                         (insert-file-contents file))
                        (json-parse-buffer :object-type 'plist)))
                (tokens (plist-get json :tokens))
                (token (plist-get tokens :access_token))

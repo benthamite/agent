@@ -3064,7 +3064,8 @@ FILE defaults to `agent-claude-settings-file'.  See
   (if (not (file-exists-p file))
       (make-hash-table :test #'equal)
     (let ((data (with-temp-buffer
-                  (insert-file-contents file)
+                  (let ((coding-system-for-read 'utf-8))
+                    (insert-file-contents file))
                   (json-parse-buffer))))
       (unless (hash-table-p data)
         (error "Expected JSON object in %s" file))
