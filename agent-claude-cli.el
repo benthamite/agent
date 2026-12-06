@@ -1008,14 +1008,20 @@ Prefers entries where `hasTrustDialogAccepted' is true."
   "Write DATA as pretty-printed JSON to PATH.
 The JSON is written to a temporary file in PATH's directory and renamed
 into place, so a concurrent reader (another Emacs process or the CLI
-itself) never observes a truncated file."
+itself) never observes a truncated file.
+
+The file is UTF-8 whatever coding the caller has bound.  DATA goes in
+with `json-insert', as characters: the bytes `json-serialize' returns
+would be inserted as raw bytes, and pretty-printing writes those as
+octal escapes."
   (let* ((path (expand-file-name path))
          (temp (make-temp-file
-                (expand-file-name ".claude-json-" (file-name-directory path)))))
+                (expand-file-name ".claude-json-" (file-name-directory path))))
+         (coding-system-for-write 'utf-8-unix))
     (condition-case err
         (progn
           (with-temp-file temp
-            (insert (json-serialize data))
+            (json-insert data)
             (json-pretty-print-buffer))
           (rename-file temp path t))
       (error

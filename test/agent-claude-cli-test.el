@@ -1011,6 +1011,29 @@ known to be corrupt."
                          '(".claude.json"))))
       (delete-directory dir t))))
 
+;; `json-serialize' returns UTF-8 bytes.  Inserted into the buffer they
+;; became raw bytes, which pretty-printing then wrote as octal escapes.
+(ert-deftest agent-claude-cli-test-write-claude-json-keeps-text-outside-ascii ()
+  "Text outside ASCII is written as UTF-8 and read back unchanged."
+  (let* ((dir (make-temp-file "claude-json-dir" t))
+         (path (expand-file-name ".claude.json" dir))
+         (data (make-hash-table :test #'equal)))
+    (puthash "name" "‘x’ café" data)
+    (unwind-protect
+        (cl-letf (((symbol-function 'select-safe-coding-system-interactively)
+                   (lambda (&rest _) (error "Asked for a coding system"))))
+          (let ((coding-system-for-write 'iso-latin-1))
+            (agent-claude-cli-write-claude-json path data))
+          (should (equal (gethash "name" (agent-claude-cli-read-claude-json path))
+                         "‘x’ café"))
+          (should (string-search
+                   (encode-coding-string "\"‘x’ café\"" 'utf-8)
+                   (with-temp-buffer
+                     (set-buffer-multibyte nil)
+                     (insert-file-contents-literally path)
+                     (buffer-string)))))
+      (delete-directory dir t))))
+
 ;;;; Transcript JSONL
 
 (ert-deftest agent-claude-cli-test-read-session-header-round-trip ()

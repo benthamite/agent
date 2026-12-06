@@ -2931,9 +2931,12 @@ sets is kept unless agent owns it."
     settings))
 
 (defun agent-claude--write-private-file (file contents)
-  "Write CONTENTS to FILE readable only by the user, replacing it atomically."
+  "Write CONTENTS to FILE readable only by the user, replacing it atomically.
+CONTENTS is a unibyte string, such as `json-serialize' returns, and its
+bytes are written as they are."
   (make-directory (file-name-directory file) t)
-  (let ((temporary (make-temp-file (expand-file-name ".tmp-" (file-name-directory file)))))
+  (let ((temporary (make-temp-file (expand-file-name ".tmp-" (file-name-directory file))))
+        (coding-system-for-write 'binary))
     (with-file-modes #o600
       (write-region contents nil temporary nil 'silent))
     (set-file-modes temporary #o600)

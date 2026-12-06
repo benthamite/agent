@@ -1165,6 +1165,20 @@ The value is (PROGRAM-SWITCHES-SEEN . EXTRA-SWITCHES-SEEN)."
       (should (= (file-modes plain) #o600))
       (should (equal (agent-claude--session-settings-file) plain)))))
 
+;; `write-region' encodes a string with the current buffer's coding system.
+(ert-deftest agent-claude-test-session-settings-file-keeps-text-outside-ascii ()
+  "Settings outside ASCII are written as UTF-8 whatever the buffer's coding."
+  (agent-claude-test--with-session-dir
+    (let ((file (with-temp-buffer
+                  (setq buffer-file-coding-system 'iso-latin-1)
+                  (agent-claude--session-settings-file
+                   (json-parse-string "{\"env\": {\"A\": \"‘x’ café\"}}")))))
+      (should (equal (gethash "A" (gethash "env" (with-temp-buffer
+                                                   (let ((coding-system-for-read 'utf-8))
+                                                     (insert-file-contents file))
+                                                   (json-parse-buffer))))
+                     "‘x’ café")))))
+
 (ert-deftest agent-claude-test-mode-installs-and-removes-start-advice ()
   "The start advice exists only while the mode is on."
   (let ((was agent-claude-mode))
