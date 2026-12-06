@@ -1560,6 +1560,14 @@ across every session on the machine."
 ;; for its config directory, when the latest query failed, or when a
 ;; current result does not list it.  Each result is compared with what
 ;; the hooks alone would show, and differences are logged.
+;;
+;; Collecting a result depends on a sentinel and a timer that each run
+;; once, and either can be lost: on 2026-12-06 another package's nested
+;; sentinels used up `max-lisp-eval-depth' just as two queries ended.
+;; So an unfinished query blocks another for no longer than
+;; `agent-claude-agents-query-timeout'; after that it is discarded and
+;; replaced.  Sessions show as unknown once a requested result is that
+;; late, however it was lost.
 
 (defcustom agent-claude-agents-command '("claude" "agents" "--json")
   "Command that prints Claude Code's live sessions as JSON.
@@ -1583,6 +1591,13 @@ A status read sooner after a session's latest event is not trusted."
   :type 'number
   :group 'agent)
 
+(defcustom agent-claude-agents-query-timeout 30
+  "Seconds a status query may take before it is discarded and replaced.
+A session is also shown as unknown once a result has been awaited this
+long.  Keep it well above the time `agent-claude-agents-command' takes."
+  :type 'number
+  :group 'agent)
+
 (defvar agent-claude--agents-timers (make-hash-table :test #'equal)
   "Timer of the query scheduled for each config directory.")
 
@@ -1594,10 +1609,16 @@ with `:status' and `:waiting-for', or `:error' describes the failure.")
 
 (defvar agent-claude--agents-queries (make-hash-table :test #'equal)
   "Unfinished `claude agents' process for each config directory.
-A process stays here after it exits, until its result is stored.")
+A process stays here after it exits, until its result is collected or it
+is discarded as overdue.")
 
 (defvar agent-claude--agents-rerun (make-hash-table :test #'equal)
   "Config directories that need another query once theirs finishes.")
+
+(defvar agent-claude--agents-awaited (make-hash-table :test #'equal)
+  "When each config directory's unanswered status request was made.
+The `float-time' of the first query asked for since the last result was
+stored.  A discarded query leaves it in place, since it answered nothing.")
 
 (defvar-local agent-claude--status-event-at 0
   "The `float-time' of this session's latest session event.")
@@ -1635,11 +1656,13 @@ is still running.  Only a result current for BUFFER counts."
 (defun agent-claude--status-unknown-p (buffer)
   "Return non-nil when Claude Code's status of BUFFER cannot be read.
 That is when no result exists yet for BUFFER's config directory, when
-the latest query failed, or when a result current for BUFFER does not
-list its session."
+the latest query failed, when a requested result is overdue, or when a
+result current for BUFFER does not list its session."
   (when-let* ((entry (agent-claude--agents-entry buffer)))
     (or (eq entry 'none)
         (plist-get entry :error)
+        (agent-claude--agents-result-overdue-p
+         (agent-claude--session-config-dir buffer))
         (let ((reported (agent-claude--reported-status buffer)))
           (and (null reported)
                (agent-claude--current-for-p entry buffer))))))
@@ -1669,14 +1692,14 @@ more after BUFFER's latest session event."
   "Return the latest `claude agents' result for session BUFFER.
 Return `none' when there is none yet, and nil when BUFFER has no session
 id to look up.  Start a query when the result is missing or older than
-`agent-claude-agents-status-max-age' and none is already running."
+`agent-claude-agents-status-max-age' and none is pending."
   (when-let* (((agent-claude--session-id buffer))
               (dir (agent-claude--session-config-dir buffer)))
     (let ((entry (gethash dir agent-claude--agents-status)))
       (when (and (or (null entry)
                      (> (- (float-time) (plist-get entry :started))
                         agent-claude-agents-status-max-age))
-                 (not (gethash dir agent-claude--agents-queries)))
+                 (not (agent-claude--agents-query-pending-p dir)))
         (agent-claude--query-agents-status dir))
       (or entry 'none))))
 
@@ -1787,8 +1810,13 @@ so BUFFER remembers what it found."
 
 (defun agent-claude--query-agents-status (dir)
   "Start a background `claude agents' query for config directory DIR.
-When one is unfinished, run another as soon as it finishes.  When the
-query cannot start, store the failure as its result."
+When one is pending, run another as soon as it finishes.  Discard one
+that is overdue.  When the query cannot start, store the failure as its
+result."
+  (unless (agent-claude--agents-query-pending-p dir)
+    (agent-claude--discard-agents-query dir))
+  (unless (gethash dir agent-claude--agents-awaited)
+    (puthash dir (float-time) agent-claude--agents-awaited))
   (if (gethash dir agent-claude--agents-queries)
       (puthash dir t agent-claude--agents-rerun)
     (let* ((started (float-time))
@@ -1802,11 +1830,46 @@ query cannot start, store the failure as its result."
           (let ((process (agent-claude--start-agents-query
                           dir started stdout stderr)))
             (process-put process :stderr stderr)
+            (process-put process :started started)
             (puthash dir process agent-claude--agents-queries))
         (error
          (mapc #'kill-buffer (list stdout stderr))
          (agent-claude--store-agents-result
           dir (list :started started :error (error-message-string err))))))))
+
+(defun agent-claude--agents-query-pending-p (dir)
+  "Return non-nil while config DIR has an unfinished query that is not overdue.
+A query without a recorded start counts as overdue."
+  (when-let* ((process (gethash dir agent-claude--agents-queries)))
+    (< (- (float-time) (or (process-get process :started) 0))
+       agent-claude-agents-query-timeout)))
+
+(defun agent-claude--agents-result-overdue-p (dir)
+  "Return non-nil when a status result requested for config DIR is overdue."
+  (when-let* ((since (gethash dir agent-claude--agents-awaited)))
+    (> (- (float-time) since) agent-claude-agents-query-timeout)))
+
+(defun agent-claude--discard-agents-query (dir)
+  "Forget the unfinished query of config directory DIR, if there is one.
+Its buffers are released from a timer: killing them runs other
+processes' sentinels, and a display may be what asked for the query."
+  (when-let* ((process (gethash dir agent-claude--agents-queries)))
+    (remhash dir agent-claude--agents-queries)
+    (remhash dir agent-claude--agents-rerun)
+    (run-at-time 0 nil #'agent-claude--release-agents-query process)
+    (let ((inhibit-message t))
+      (message "agent: discarded a status query for %s that %s" dir
+               (if (process-live-p process)
+                   "did not finish in time"
+                 "exited without its result being collected")))))
+
+(defun agent-claude--release-agents-query (process)
+  "Kill the buffers of the status query PROCESS, and PROCESS with them."
+  (let ((kill-buffer-query-functions nil))
+    (dolist (buffer (list (process-buffer process)
+                          (process-get process :stderr)))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
 
 (defun agent-claude--start-agents-query (dir started stdout stderr)
   "Start and return the `claude agents' process for config directory DIR.
@@ -1829,24 +1892,24 @@ sentinel those would nest without bound."
 (defun agent-claude--finish-agents-query (process dir started)
   "Store the result of the finished `claude agents' PROCESS for config DIR.
 STARTED is when the query began.  Release the query's buffers and run a
-queued query."
-  (unwind-protect
-      (agent-claude--store-agents-result
-       dir (agent-claude--agents-query-result process started))
-    (dolist (buffer (list (process-buffer process)
-                          (process-get process :stderr)))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))
-    (remhash dir agent-claude--agents-queries))
-  (when (gethash dir agent-claude--agents-rerun)
-    (remhash dir agent-claude--agents-rerun)
-    (agent-claude--query-agents-status dir)))
+queued query.  Do nothing for a query already discarded, whose place
+another may have taken."
+  (when (eq process (gethash dir agent-claude--agents-queries))
+    (remhash dir agent-claude--agents-queries)
+    (unwind-protect
+        (agent-claude--store-agents-result
+         dir (agent-claude--agents-query-result process started))
+      (agent-claude--release-agents-query process))
+    (when (gethash dir agent-claude--agents-rerun)
+      (remhash dir agent-claude--agents-rerun)
+      (agent-claude--query-agents-status dir))))
 
 (defun agent-claude--store-agents-result (dir result)
   "Store RESULT as the latest `claude agents' result for config DIR.
 Warn when it is a new error, and log disagreements with the hooks."
   (let ((previous (gethash dir agent-claude--agents-status)))
     (puthash dir result agent-claude--agents-status)
+    (remhash dir agent-claude--agents-awaited)
     (when (and (plist-get result :error)
                (not (equal (plist-get result :error)
                            (plist-get previous :error))))
@@ -1894,14 +1957,14 @@ are kept, each as a plist with `:status' and `:waiting-for'."
   "Refresh Claude Code's status for the session that sent hook MESSAGE.
 Hook traffic marks no turn boundary, so it leaves the current result
 current and only asks for a newer one, unless a query is scheduled or
-running or the last began under
+pending or the last began under
 `agent-claude-agents-status-min-interval' seconds ago.  Return nil so
 the remaining `claude-code-event-hook' functions run."
   (when-let* ((buffer (get-buffer (plist-get message :buffer-name)))
               (dir (agent-claude--session-config-dir buffer)))
     (let ((entry (gethash dir agent-claude--agents-status)))
-      (unless (or (gethash dir agent-claude--agents-timers)
-                  (gethash dir agent-claude--agents-queries)
+      (unless (or (memq (gethash dir agent-claude--agents-timers) timer-list)
+                  (agent-claude--agents-query-pending-p dir)
                   (and entry
                        (< (- (float-time) (plist-get entry :started))
                           agent-claude-agents-status-min-interval)))

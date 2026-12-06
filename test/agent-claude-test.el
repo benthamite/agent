@@ -30,6 +30,7 @@
     (dolist (table (list agent-claude--agents-timers
                          agent-claude--agents-queries
                          agent-claude--agents-rerun
+                         agent-claude--agents-awaited
                          agent-claude--agents-status))
       (clrhash table))))
 
@@ -3124,10 +3125,15 @@ activity events while the state file already reads busy."
     (should-not queries))
   (agent-claude-test--with-reported-status nil 'busy
     (let ((agent-claude--agents-timers (make-hash-table :test #'equal)))
-      (puthash "/cfg/" t agent-claude--agents-timers)
+      (puthash "/cfg/" (run-at-time 60 nil #'ignore) agent-claude--agents-timers)
       (agent-claude--refresh-status-on-event
        (list :buffer-name (buffer-name (current-buffer))))
-      (should-not queries))))
+      (should-not queries)
+      ;; A timer that fired but died before its function ran blocks nothing.
+      (cancel-timer (gethash "/cfg/" agent-claude--agents-timers))
+      (agent-claude--refresh-status-on-event
+       (list :buffer-name (buffer-name (current-buffer))))
+      (should (equal queries '("/cfg/"))))))
 
 (ert-deftest agent-claude-test-result-needs-settle-time-after-event ()
   "A result read sooner than the settle time after an event is not current.
@@ -3244,15 +3250,107 @@ sentinel those nested without bound and froze Emacs."
         (kill-buffer (process-get process :stderr))
         (kill-buffer (process-buffer process))))))
 
+(defun agent-claude-test--register-query (command age)
+  "Register a query for /cfg/ running COMMAND that began AGE seconds ago.
+Nothing collects its result.  Return its process."
+  (let* ((stderr (generate-new-buffer " *claude-agents-stderr*" t))
+         (process (make-process
+                   :name "claude-agents" :command command :noquery t
+                   :buffer (generate-new-buffer " *claude-agents*" t)
+                   :stderr stderr :connection-type 'pipe
+                   :sentinel #'ignore)))
+    (process-put process :stderr stderr)
+    (process-put process :started (- (float-time) age))
+    (puthash "/cfg/" process agent-claude--agents-queries)
+    process))
+
+(defun agent-claude-test--wait-until (predicate)
+  "Let processes and timers run until PREDICATE returns non-nil."
+  (with-timeout (10 (ert-fail "The condition never held"))
+    (while (not (funcall predicate))
+      (accept-process-output nil 0.05))))
+
 (ert-deftest agent-claude-test-exited-unfinished-query-blocks-another ()
   "A query that exited but whose result is not stored yet queues a rerun."
-  (let ((agent-claude--agents-queries (make-hash-table :test #'equal))
-        (agent-claude--agents-rerun (make-hash-table :test #'equal)))
-    (puthash "/cfg/" 'exited-process agent-claude--agents-queries)
-    (cl-letf (((symbol-function 'make-process)
+  (let ((process (agent-claude-test--register-query '("true") 0)))
+    (agent-claude-test--wait-until (lambda () (not (process-live-p process))))
+    (cl-letf (((symbol-function 'agent-claude--start-agents-query)
                (lambda (&rest _) (error "Started a duplicate query"))))
       (agent-claude--query-agents-status "/cfg/"))
-    (should (gethash "/cfg/" agent-claude--agents-rerun))))
+    (should (eq (gethash "/cfg/" agent-claude--agents-queries) process))
+    (should (gethash "/cfg/" agent-claude--agents-rerun))
+    (agent-claude--release-agents-query process)))
+
+(ert-deftest agent-claude-test-overdue-query-is-replaced ()
+  "A query whose result was lost, or that hangs, gives way to a new one."
+  (dolist (command '(("true") ("sleep" "60")))
+    (let ((old (agent-claude-test--register-query
+                command (1+ agent-claude-agents-query-timeout)))
+          (agent-claude-agents-command '("echo" "[]")))
+      (when (equal command '("true"))
+        (agent-claude-test--wait-until (lambda () (not (process-live-p old)))))
+      (cl-letf (((symbol-function 'claude-code--find-all-claude-buffers)
+                 #'ignore))
+        (agent-claude--query-agents-status "/cfg/")
+        (agent-claude-test--wait-until
+         (lambda () (gethash "/cfg/" agent-claude--agents-status))))
+      (should-not (plist-get (gethash "/cfg/" agent-claude--agents-status)
+                             :error))
+      (should-not (gethash "/cfg/" agent-claude--agents-queries))
+      (should-not (gethash "/cfg/" agent-claude--agents-awaited))
+      (agent-claude-test--wait-until (lambda () (not (process-live-p old))))
+      (should-not (buffer-live-p (process-buffer old)))
+      (should-not (buffer-live-p (process-get old :stderr)))
+      (clrhash agent-claude--agents-status))))
+
+(ert-deftest agent-claude-test-recovers-when-finishing-exceeds-lisp-depth ()
+  "Status refreshes again after the timer that collects a result dies.
+On 2026-12-06 it ran with `max-lisp-eval-depth' used up, and no query
+for the account ever ran again."
+  (let ((agent-claude-agents-command '("echo" "[]"))
+        (agent-claude-agents-query-timeout 0.5)
+        (finish (symbol-function 'agent-claude--finish-agents-query))
+        (died nil))
+    (cl-letf (((symbol-function 'claude-code--find-all-claude-buffers) #'ignore)
+              ((symbol-function 'agent-claude--finish-agents-query)
+               (lambda (&rest args)
+                 (if died
+                     (apply finish args)
+                   (setq died t)
+                   (let ((debug-on-error nil))
+                     (signal 'excessive-lisp-nesting '(1601)))))))
+      (agent-claude--query-agents-status "/cfg/")
+      (agent-claude-test--wait-until (lambda () died))
+      (should (gethash "/cfg/" agent-claude--agents-queries))
+      (sleep-for 0.6)
+      (should (agent-claude--agents-result-overdue-p "/cfg/"))
+      (agent-claude--query-agents-status "/cfg/")
+      (agent-claude-test--wait-until
+       (lambda () (gethash "/cfg/" agent-claude--agents-status)))
+      (should-not (agent-claude--agents-result-overdue-p "/cfg/")))))
+
+(ert-deftest agent-claude-test-discarded-query-cannot-finish ()
+  "A discarded query that finishes late leaves its successor alone."
+  (let ((old (agent-claude-test--register-query '("true") 0))
+        (new (agent-claude-test--register-query '("true") 0)))
+    (agent-claude--finish-agents-query old "/cfg/" 1.0)
+    (should (eq (gethash "/cfg/" agent-claude--agents-queries) new))
+    (should-not (gethash "/cfg/" agent-claude--agents-status))
+    (mapc #'agent-claude--release-agents-query (list old new))))
+
+(ert-deftest agent-claude-test-overdue-result-shows-unknown ()
+  "A session shows unknown once a requested result is overdue, not before.
+This holds also for a reading no later session event has made stale."
+  (agent-claude-test--with-reported-status (agent-claude-test--result "idle")
+      'awaiting-input
+    (puthash "/cfg/" (- (float-time) (/ agent-claude-agents-query-timeout 2.0))
+             agent-claude--agents-awaited)
+    (should (eq (agent-session-display-state (current-buffer) 'claude-code)
+                'waiting))
+    (puthash "/cfg/" (- (float-time) agent-claude-agents-query-timeout 1)
+             agent-claude--agents-awaited)
+    (should (eq (agent-session-display-state (current-buffer) 'claude-code)
+                'unknown))))
 
 (ert-deftest agent-claude-test-query-that-cannot-start-is-an-error-result ()
   "A query whose process cannot start stores an error and leaks no buffers."
