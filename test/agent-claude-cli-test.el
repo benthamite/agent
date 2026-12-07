@@ -1034,6 +1034,31 @@ known to be corrupt."
                      (buffer-string)))))
       (delete-directory dir t))))
 
+;; Comparing minified with indented text took the full two-second limit for
+;; each large `.claude.json', so a theme toggle froze Emacs for 15 seconds.
+(ert-deftest agent-claude-cli-test-write-claude-json-skips-comparison ()
+  "Pretty-printing replaces the text without comparing it first."
+  (let* ((dir (make-temp-file "claude-json-dir" t))
+         (path (expand-file-name ".claude.json" dir))
+         (data (make-hash-table :test #'equal))
+         (limits nil)
+         (spy (lambda (_beg _end _source &optional max-secs &rest _)
+                (push max-secs limits))))
+    (puthash "a" 1 data)
+    (puthash "b" [1 2] data)
+    (unwind-protect
+        (progn
+          (advice-add 'replace-region-contents :before spy)
+          (agent-claude-cli-write-claude-json path data)
+          (should limits)
+          (should (seq-every-p (lambda (limit) (equal limit 0)) limits))
+          (should (equal (with-temp-buffer
+                           (insert-file-contents path)
+                           (buffer-string))
+                         "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}")))
+      (advice-remove 'replace-region-contents spy)
+      (delete-directory dir t))))
+
 ;;;; Transcript JSONL
 
 (ert-deftest agent-claude-cli-test-read-session-header-round-trip ()

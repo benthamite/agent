@@ -1013,11 +1013,17 @@ itself) never observes a truncated file.
 The file is UTF-8 whatever coding the caller has bound.  DATA goes in
 with `json-insert', as characters: the bytes `json-serialize' returns
 would be inserted as raw bytes, and pretty-printing writes those as
-octal escapes."
+octal escapes.
+
+`json-pretty-print-max-secs' is zero so that pretty-printing replaces the
+text outright.  By default it first compares the old and new text, to keep
+markers this temporary buffer does not have, and blocks Emacs for up to two
+seconds per file."
   (let* ((path (expand-file-name path))
          (temp (make-temp-file
                 (expand-file-name ".claude-json-" (file-name-directory path))))
-         (coding-system-for-write 'utf-8-unix))
+         (coding-system-for-write 'utf-8-unix)
+         (json-pretty-print-max-secs 0))
     (condition-case err
         (progn
           (with-temp-file temp
