@@ -581,7 +581,7 @@ The next search does not try again."
       (agent-test-helper-with-messages _messages
         (agent-auto-test--run))
       (should (equal (length failures) 1))
-      (should (eq (caar failures) 'agent-auto))
+      (should (eq (caar failures) 'agent-auto-item))
       (should (string-match-p "Fix it" (cdar failures)))
       (should (string-match-p "account logged out" (cdar failures))))))
 

@@ -122,15 +122,17 @@ one is visited."
 
 (defcustom agent-auto-failure-functions nil
   "Functions called when unattended work of `agent-auto-mode' fails.
-Each is called with two arguments: the symbol `agent-auto', naming the
-job, and the error, as `condition-case' binds it, whose message says
-what failed and on which task or session.  They run for an error caught
-in the mode's timers, steps, sentinels and hooks, a session that could
-not start, an unattended session that could not be closed, a decision
-that could not be put on its task, and a handover receipt that cannot be
-read or whose task is gone.  A deliberate skip, such as a task that is
-not eligible or awaits approval, is not a failure.  An error in one of
-these functions is logged and does not stop the others."
+Each is called with two arguments: a symbol naming the job, and the
+error, as `condition-case' binds it, whose message says what failed and
+on which task or session.  The job is `agent-auto' for an error caught
+in the mode's timers, steps, sentinels and hooks, which recurs while its
+cause lasts.  It is `agent-auto-item' for the failure of one item,
+reported once: a session that could not start, an unattended session
+that could not be closed, a decision that could not be put on its task,
+and a handover receipt that cannot be read or whose task is gone.  A
+deliberate skip, such as a task that is not eligible or awaits approval,
+is not a failure.  An error in one of these functions is logged and does
+not stop the others."
   :type 'hook
   :group 'agent-auto)
 
@@ -515,13 +517,28 @@ hook must not signal."
 
 (defun agent-auto--failed (format-string &rest arguments)
   "Run `agent-auto-failure-functions' on the failure FORMAT-STRING describes.
-ARGUMENTS are formatted into FORMAT-STRING.  An error in one of the
-functions is logged, not signaled."
-  (let ((err (list 'error (apply #'format format-string arguments))))
+ARGUMENTS are formatted into FORMAT-STRING.  The failure is passed under
+the job `agent-auto': it is an error of unattended work, which recurs on
+every run while its cause lasts."
+  (agent-auto--run-failure-functions
+   'agent-auto (apply #'format format-string arguments)))
+
+(defun agent-auto--item-failed (format-string &rest arguments)
+  "Run `agent-auto-failure-functions' on one item's failure.
+FORMAT-STRING and ARGUMENTS describe it, as for `agent-auto--failed'.  The
+item is a task, session or receipt, and its failure is reported once, so
+it is passed under the job `agent-auto-item'."
+  (agent-auto--run-failure-functions
+   'agent-auto-item (apply #'format format-string arguments)))
+
+(defun agent-auto--run-failure-functions (job text)
+  "Call each of `agent-auto-failure-functions' with JOB and an error of TEXT.
+An error in one of the functions is logged, not signaled."
+  (let ((err (list 'error text)))
     (run-hook-wrapped 'agent-auto-failure-functions
                       (lambda (function)
                         (with-demoted-errors "agent-auto: a failure function failed: %S"
-                          (funcall function 'agent-auto err))
+                          (funcall function job err))
                         nil))))
 
 ;;;; The mode
@@ -1165,10 +1182,10 @@ decision to DECISION-FILE."
   "Mark the task of START stuck because its session did not start for REASON."
   (setq agent-auto--starting (delq start agent-auto--starting))
   (message "agent-auto: could not start a session: %s" reason)
-  (agent-auto--failed "could not start a session for “%s”: %s"
-                      (or (ignore-errors (agent-auto--link-title (car start)))
-                          "a task")
-                      reason)
+  (agent-auto--item-failed "could not start a session for “%s”: %s"
+                           (or (ignore-errors (agent-auto--link-title (car start)))
+                               "a task")
+                           reason)
   (agent-auto--conclude (car start) 'stuck (concat "start failed: " reason) t)
   (agent-auto--decision-not-started (car start) reason))
 
@@ -1478,8 +1495,8 @@ left open and is the user's from then on; see `agent-auto--attend'."
       (error
        (message "agent-auto: %s could not be closed: %s"
                 (buffer-name buffer) (error-message-string err))
-       (agent-auto--failed "%s could not be closed: %s"
-                           (buffer-name buffer) (error-message-string err))
+       (agent-auto--item-failed "%s could not be closed: %s"
+                                (buffer-name buffer) (error-message-string err))
        (agent-auto--attend buffer)))))
 
 (defun agent-auto--exit-stopped (buffer _reason)
@@ -3352,8 +3369,8 @@ file is deleted once read."
           (progn
             (message "agent-auto: the decision %s wrote was not put on its task: %s"
                      (buffer-name buffer) record)
-            (agent-auto--failed "the decision %s wrote was not put on its task: %s"
-                                (buffer-name buffer) record))
+            (agent-auto--item-failed "the decision %s wrote was not put on its task: %s"
+                                     (buffer-name buffer) record))
         (agent-auto--edit-task link (lambda () (agent-decision-write record)) t)
         (agent-auto--log "%s proposed a decision" (buffer-name buffer))))))
 
@@ -4169,8 +4186,8 @@ next start.  A file that holds no receipt is reported and left alone."
         receipt
       (message "agent-auto: %s holds no handover receipt"
                (abbreviate-file-name file))
-      (agent-auto--failed "%s holds no handover receipt"
-                          (abbreviate-file-name file))
+      (agent-auto--item-failed "%s holds no handover receipt"
+                               (abbreviate-file-name file))
       nil)))
 
 (defun agent-auto--discard-handover (receipt)
@@ -4272,10 +4289,10 @@ one, and otherwise the one that records the receipt's session."
              (or (plist-get receipt :title) "")
              (abbreviate-file-name (plist-get receipt :file))
              (abbreviate-file-name (agent-auto--handover-file receipt)))
-    (agent-auto--failed "no task “%s” for a handover in %s; its receipt is kept in %s"
-                        (or (plist-get receipt :title) "")
-                        (abbreviate-file-name (plist-get receipt :file))
-                        (abbreviate-file-name (agent-auto--handover-file receipt)))
+    (agent-auto--item-failed "no task “%s” for a handover in %s; its receipt is kept in %s"
+                             (or (plist-get receipt :title) "")
+                             (abbreviate-file-name (plist-get receipt :file))
+                             (abbreviate-file-name (agent-auto--handover-file receipt)))
     (agent-auto--update-handover receipt :reported t)))
 
 (defun agent-auto--write-receipt (receipt)
