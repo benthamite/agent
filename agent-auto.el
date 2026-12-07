@@ -206,13 +206,16 @@ Before it closes, write a handover receipt for that task: one JSON object, \
 written to the file %f and nowhere else.  Its fields, every value a string: \
 `state`, which is `finished` when the task's work is done, `needs-user` when \
 it cannot go on without a decision or input from the user, \
-`waiting-on-someone` when it waits for another person's reply or action, and \
-`interrupted` when the work stopped part-way for any other reason; `summary`, \
-what was done, in a sentence or two; `next`, the next step; for `needs-user` \
-also `question`, the question to answer; and for `waiting-on-someone` also \
-`who`, the person waited for, `what`, what is awaited from them, and `wait`, \
-the id of the wait you registered for their reply, exactly as the tool \
-printed it, or an empty string when you registered none.  For example: \
+`waiting-on-someone` when it waits for another person's reply or action, \
+`deferred` when nothing can be done on it until a date, such as a deadline or \
+a scheduled run, and not on a person, and `interrupted` when the work stopped \
+part-way for any other reason; `summary`, what was done, in a sentence or \
+two; `next`, the next step; for `needs-user` also `question`, the question to \
+answer; for `waiting-on-someone` also `who`, the person waited for, `what`, \
+what is awaited from them, and `wait`, the id of the wait you registered for \
+their reply, exactly as the tool printed it, or an empty string when you \
+registered none; and for `deferred` also `date`, the day work on the task can \
+go on, as YYYY-MM-DD.  For example: \
 {\"state\": \"interrupted\", \"summary\": \"Read the parser and found the \
 bug.\", \"next\": \"Write the fix.\"}  Say what happened in your own words: \
 never quote or paste a message, an email or any other private material, and \
@@ -224,9 +227,10 @@ task, and do not send a message to anyone."
 a session linked to an open task.  %f is replaced by the name of the
 file the session is to write, %t by the task's heading, and %% by a
 percent sign.  The file must hold one JSON object with the field
-`state', one of `finished', `needs-user', `waiting-on-someone' and
-`interrupted', and may hold `summary', `next', `question', `who', `what'
-and `wait'; the prompt has to say so, since nothing else tells the
+`state', one of `finished', `needs-user', `waiting-on-someone',
+`deferred' and `interrupted', and may hold `summary', `next',
+`question', `who', `what', `wait' and `date', which a `deferred' state
+requires; the prompt has to say so, since nothing else tells the
 session.  `agent-auto-wait-instructions', when not empty, follows it on
 the same line."
   :type 'string
@@ -275,8 +279,9 @@ nothing."
 A handover whose state is `waiting-on-someone' moves its task to this
 keyword, and records the keyword the task had, so that it can go back to
 it; see `agent-auto-keyword-property'.  No other state changes a task's
-keyword.  A task in a file whose keywords do not include it keeps its
-keyword.  Nil leaves the keyword of every task alone."
+keyword; a `deferred' handover schedules its task instead.  A task in
+a file whose keywords do not include it keeps its keyword.  Nil leaves
+the keyword of every task alone."
   :type '(choice (const :tag "Leave the keyword alone" nil)
                  (string :tag "Keyword"))
   :group 'agent-auto)
@@ -3778,11 +3783,11 @@ non-nil the task must carry the ready tag."
 
 (defconst agent-auto--untagged-result-regexp
   (rx string-start
-      (or (seq "Handover, " (or "interrupted" "waiting on "))
+      (or (seq "Handover, " (or "interrupted" "waiting on " "deferred until "))
           "Closed without a handover"))
   "Regexp matching a result that a close left on a task without a tag.
 Those are the results of `agent-auto--handover-result' for a session
-that closed interrupted or waiting on someone, and of
+that closed interrupted, waiting on someone or deferred, and of
 `agent-auto--close-result'.")
 
 (defun agent-auto--untagged-result-p (result)
@@ -3803,7 +3808,7 @@ the session is resumed."
 ;;;; Handover
 
 (defconst agent-auto--handover-states
-  '("finished" "needs-user" "waiting-on-someone" "interrupted")
+  '("finished" "needs-user" "waiting-on-someone" "deferred" "interrupted")
   "The states a session can name in its handover.")
 
 (defun agent-auto--handover-step (buffer)
@@ -3904,10 +3909,11 @@ another to take its place; see `agent-session-being-replaced'."
 (defun agent-auto--read-answer (file)
   "Return the handover a session wrote to FILE, as a plist.
 The plist has `:state', one of `agent-auto--handover-states', and those
-of `:summary', `:next', `:question', `:who', `:what' and `:wait' that
-the session gave, each a string on one line.  A FILE that is missing,
-is no JSON object or names no such state gives the state \"none\", with
-`:reason' saying which; nothing of what it held is repeated."
+of `:summary', `:next', `:question', `:who', `:what', `:wait' and
+`:date' that the session gave, each a string on one line.  A FILE that
+is missing, is no JSON object, names no such state, or names `deferred'
+without a valid `date' gives the state \"none\", with `:reason' saying
+which; nothing of what it held is repeated."
   (if (not (and file (file-readable-p file)))
       (list :state "none" :reason "it wrote no receipt")
     (let ((data (condition-case nil
@@ -3924,12 +3930,27 @@ is no JSON object or names no such state gives the state \"none\", with
        ((not (and (listp data)
                   (member (plist-get data :state) agent-auto--handover-states)))
         (list :state "none" :reason "its receipt names no known state"))
+       ((and (equal (plist-get data :state) "deferred")
+             (not (agent-auto--valid-date-p (plist-get data :date))))
+        (list :state "none" :reason "its receipt names no valid date"))
        (t (agent-auto--answer-fields data))))))
+
+(defun agent-auto--valid-date-p (date)
+  "Return non-nil when DATE is a string naming a real day as YYYY-MM-DD."
+  (and (stringp date)
+       (string-match
+        "\\`\\([0-9]\\{4\\}\\)-\\([0-9]\\{2\\}\\)-\\([0-9]\\{2\\}\\)\\'" date)
+       (let ((year (string-to-number (match-string 1 date)))
+             (month (string-to-number (match-string 2 date)))
+             (day (string-to-number (match-string 3 date))))
+         (equal (format-time-string
+                 "%F" (encode-time (list 0 0 12 day month year nil -1 nil)))
+                date))))
 
 (defun agent-auto--answer-fields (data)
   "Return the fields of a handover in DATA, a plist read from JSON."
   (let ((answer (list :state (plist-get data :state))))
-    (dolist (field '(:summary :next :question :who :what :wait) answer)
+    (dolist (field '(:summary :next :question :who :what :wait :date) answer)
       (when-let* ((text (agent-auto--field-text (plist-get data field))))
         (setq answer (plist-put answer field text))))))
 
@@ -4321,8 +4342,9 @@ receipt."
   "Give the task at point the result and the tag of RECEIPT.
 The tag is the one `agent-auto--handover-tags' gives.  Whichever of the
 ready and result tags the task carried goes.  A session that closed
-waiting on someone also sets the task waiting; see
-`agent-auto--set-waiting'."
+waiting on someone also sets the task waiting, and one that closed
+deferred schedules it; see `agent-auto--set-waiting' and
+`agent-auto--set-scheduled'."
   (let* ((tags (org-get-tags nil t))
          (lifecycle (list agent-auto-ready-tag agent-auto-review-tag
                           agent-auto-blocked-tag agent-auto-stuck-tag))
@@ -4332,13 +4354,14 @@ waiting on someone also sets the task waiting; see
       (agent-auto--set-tags new))
     (org-entry-put nil agent-auto-result-property
                    (agent-auto--handover-result receipt))
-    (when (equal (plist-get receipt :state) "waiting-on-someone")
-      (agent-auto--set-waiting receipt))))
+    (pcase (plist-get receipt :state)
+      ("waiting-on-someone" (agent-auto--set-waiting receipt))
+      ("deferred" (agent-auto--set-scheduled receipt)))))
 
 (defun agent-auto--handover-tags (receipt)
   "Return the result tag RECEIPT gives its task, in a list, or nil for none.
 A session that closed finished gives the review tag, and one that needs
-the user the blocked tag; the other two states give none.  A session
+the user the blocked tag; the other three states give none.  A session
 that closed itself gives the tag of what its last turn reported instead,
 whatever state its handover names: that result is why it was closed."
   (pcase (or (plist-get receipt :reported-kind) (plist-get receipt :state))
@@ -4352,6 +4375,7 @@ whatever state its handover names: that result is why it was closed."
     ("needs-user" "needs a decision")
     ("waiting-on-someone"
      (format "waiting on %s" (or (plist-get receipt :who) "someone")))
+    ("deferred" (format "deferred until %s" (plist-get receipt :date)))
     (_ "interrupted")))
 
 (defun agent-auto--handover-result (receipt)
@@ -4412,6 +4436,23 @@ Nil for a session the user closed, which keeps no such report."
                 "waiting on you: "
               "")
             reported)))
+
+;;;;; Deferred to a date
+
+(defun agent-auto--set-scheduled (receipt)
+  "Schedule the task at point for the date RECEIPT names, keeping its keyword.
+A task that cannot go on until a date, as against one that waits on a
+person, keeps its TODO keyword and gets that date as its SCHEDULED
+date.  A task whose keyword changed since the session closed, or whose
+session has started a turn since, is left as it is: the work on it was
+resumed.  Org logs nothing of the change and echoes nothing; the
+handover's note says what happened."
+  (when (and (equal (org-get-todo-state) (plist-get receipt :keyword))
+             (not (plist-get receipt :resumed)))
+    (let ((org-log-reschedule nil)
+          (org-loop-over-headlines-in-active-region nil)
+          (inhibit-message t))
+      (org-schedule nil (plist-get receipt :date)))))
 
 ;;;;; Waiting on someone
 

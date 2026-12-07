@@ -1459,6 +1459,7 @@ skills."
             (should (file-directory-p (file-name-directory answer)))
             (dolist (word '("the task \"Fix it\"" "`state`" "`finished`"
                             "`needs-user`" "`waiting-on-someone`"
+                            "`deferred`" "`date`" "YYYY-MM-DD"
                             "`interrupted`" "`summary`" "`next`" "`question`"
                             "`who`" "`what`" "`wait`" "never quote"))
               (should (string-search word prompt)))
@@ -2341,6 +2342,84 @@ The properties that recorded the wait go all the same."
       (should (equal (agent-auto-test--keyword file "Fix it") "TODO"))
       (should-not (agent-auto-test--property file "Fix it" "AGENT_KEYWORD"))
       (should-not (agent-auto-test--property file "Fix it" "AGENT_WAIT")))))
+
+;;;; Deferred to a date
+
+(defconst agent-auto-test--deferred
+  '(:state "deferred" :summary "Queued the report for the weekly run"
+    :next "read the run's output" :date "2026-12-14")
+  "The handover of a session that closes until a date.")
+
+(ert-deftest agent-auto-test-handover-deferred-schedules-the-task ()
+  "Schedule a task for the date of a deferred handover, keeping its keyword.
+The task gets the date as its SCHEDULED date, also when it had one
+before, and stays in the keyword it had: it does not wait on a person.
+Org logs nothing of the new date and asks for no note, also where
+rescheduling is set up to be logged.  The note and the result say until
+when the task is deferred, and the task gets no tag."
+  (dolist (scheduled '(nil "2026-12-01"))
+    (agent-auto-test--with root
+      (pcase-let* ((post-command-hook nil)
+                   (org-log-reschedule 'note)
+                   (`(,file . ,buffer) (agent-auto-test--working-task root)))
+        (when scheduled
+          (agent-auto-test--at file "Fix it"
+                               (lambda ()
+                                 (let ((org-log-reschedule nil)
+                                       (inhibit-message t))
+                                   (org-schedule nil scheduled))
+                                 (save-buffer))))
+        (agent-auto-test--hand-over buffer agent-auto-test--deferred)
+        (should-not post-command-hook)
+        (should (equal (agent-auto-test--keyword file "Fix it") "DOING"))
+        (should (string-prefix-p
+                 "<2026-12-14"
+                 (agent-auto-test--property file "Fix it" "SCHEDULED")))
+        (should-not (agent-auto-test--property file "Fix it" "AGENT_KEYWORD"))
+        (should-not (agent-auto-test--property file "Fix it" "AGENT_WAIT"))
+        (should-not (agent-auto-test--tags file "Fix it"))
+        (should (equal (agent-auto-test--notes file "Fix it")
+                       '("Session closed: deferred until 2026-12-14.\nDone: Queued the report for the weekly run\nNext: read the run's output")))
+        (should (equal (agent-auto-test--property file "Fix it" "AGENT_RESULT")
+                       "Handover, deferred until 2026-12-14: Queued the report for the weekly run. Next: read the run's output"))
+        (should (agent-auto--untagged-result-p
+                 (agent-auto-test--property file "Fix it" "AGENT_RESULT")))
+        (let ((disk (agent-auto-test--disk file)))
+          (should (string-match-p "^\\* DOING Fix it" disk))
+          (should (string-match-p "SCHEDULED: <2026-12-14" disk))
+          (should-not (string-match-p "2026-12-01\\|Rescheduled\\|State \"" disk)))
+        (should-not (buffer-modified-p (find-buffer-visiting file)))))))
+
+(ert-deftest agent-auto-test-deferred-without-a-valid-date ()
+  "Treat a deferred handover with no valid date as a close without a handover.
+A missing date, one in another form and one that names no real day each
+leave a result saying the receipt names no valid date.  No note is
+added, the keyword and the tag stay, and no date is set."
+  (agent-auto-test--with root
+    (pcase-let ((`(,file . ,buffer) (agent-auto-test--working-task root))
+                (agent-before-exit-skill-names '("update-log")))
+      (dolist (date '(nil "14 December 2026" "2026-12-14T09:00" "2026-02-30"
+                          "2026-13-01"))
+        (agent-auto-test--hand-over
+         buffer (append (list :state "deferred" :summary "the secret")
+                        (and date (list :date date))))
+        (should (equal (caar agent-auto-test--submitted) "/update-log"))
+        (should (equal (agent-auto-test--property file "Fix it" "AGENT_RESULT")
+                       "Closed without a handover (its receipt names no valid date)"))
+        (should-not (agent-auto-test--notes file "Fix it"))
+        (should-not (agent-auto-test--property file "Fix it" "SCHEDULED"))
+        (should-not (string-match-p "secret" (agent-auto-test--disk file)))
+        (should (equal (agent-auto-test--keyword file "Fix it") "DOING"))
+        (should-not (agent-auto-test--tags file "Fix it"))
+        (setq buffer (agent-auto-test--resume root))))))
+
+(ert-deftest agent-auto-test-valid-date ()
+  "Accept a real day written as YYYY-MM-DD, and nothing else."
+  (should (agent-auto--valid-date-p "2026-12-14"))
+  (should (agent-auto--valid-date-p "2028-02-29"))
+  (dolist (date '(nil 20261214 "" "2026-12-1" "2026-02-29" "2026-04-31"
+                      " 2026-12-14" "2026-12-14\n"))
+    (should-not (agent-auto--valid-date-p date))))
 
 ;;;; Acting on a task that records a session
 
