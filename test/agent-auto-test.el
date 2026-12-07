@@ -569,6 +569,35 @@ The next search does not try again."
       (should-not agent-auto-test--started)
       (should-not agent-auto--starting))))
 
+(ert-deftest agent-auto-test-start-error-runs-failure-hook ()
+  "A session that cannot start is reported to `agent-auto-failure-functions'."
+  (agent-auto-test--with root
+    (agent-auto-test--file root (agent-auto-test--task root))
+    (let* ((agent-auto-test--start-error "account logged out")
+           (failures nil)
+           (agent-auto-failure-functions
+            (list (lambda (job err)
+                    (push (cons job (error-message-string err)) failures)))))
+      (agent-test-helper-with-messages _messages
+        (agent-auto-test--run))
+      (should (equal (length failures) 1))
+      (should (eq (caar failures) 'agent-auto))
+      (should (string-match-p "Fix it" (cdar failures)))
+      (should (string-match-p "account logged out" (cdar failures))))))
+
+(ert-deftest agent-auto-test-guarded-error-runs-failure-hook ()
+  "An error caught in unattended work is reported, and a failing hook is not fatal."
+  (let* ((failures nil)
+         (agent-auto-failure-functions
+          (list (lambda (_job _err) (error "Broken hook"))
+                (lambda (job err)
+                  (push (cons job (error-message-string err)) failures)))))
+    (agent-test-helper-with-messages _messages
+      (should-not (agent-auto--guard "searching for tasks"
+                    (error "Disk full"))))
+    (should (equal failures
+                   '((agent-auto . "searching for tasks: Disk full"))))))
+
 (ert-deftest agent-auto-test-several-backends-need-a-choice ()
   "Start nothing, and record nothing, while the backend is ambiguous."
   (agent-auto-test--with root
