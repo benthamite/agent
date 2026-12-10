@@ -3658,4 +3658,125 @@ ATTACH-ID is what the background query returns; STOP-OK is whether
              (lambda (_buffer) (error "Should not be called"))))
     (should-not (agent-claude--exit-background (current-buffer)))))
 
+;;;; Account settings
+
+(defun agent-claude-test--write-json (file object)
+  "Write OBJECT, an alist, as JSON to FILE."
+  (make-directory (file-name-directory file) t)
+  (with-temp-file file
+    (insert (json-encode object))))
+
+(defun agent-claude-test--settings (home)
+  "Return HOME's `settings.json' as an alist."
+  (json-read-file (expand-file-name "settings.json" home)))
+
+(defun agent-claude-test--touch-later (file)
+  "Give FILE a modification time later than any written so far."
+  (set-file-times file (time-add nil 5)))
+
+(defmacro agent-claude-test--with-settings-homes (bindings &rest body)
+  "Run BODY with BINDINGS of temporary canonical and account homes.
+BINDINGS is (ROOT CANONICAL HOME...); each is bound to a directory."
+  (declare (indent 1))
+  (let ((root (car bindings)))
+    `(let* ((,root (file-name-as-directory (make-temp-file "agent-settings" t)))
+            ,@(mapcar (lambda (name)
+                        `(,name (file-name-as-directory
+                                 (expand-file-name ,(symbol-name name) ,root))))
+                      (cdr bindings)))
+       (unwind-protect
+           (progn ,@body)
+         (delete-directory ,root t)))))
+
+(ert-deftest agent-claude-test-settings-seeded-from-canonical-link ()
+  "A home linked to the canonical settings gets its own file with its values."
+  (agent-claude-test--with-settings-homes (root canonical personal)
+    (agent-claude-test--write-json (expand-file-name "settings.json" canonical)
+                                   '((model . "opus") (hooks . ((a . 1)))))
+    (make-directory personal t)
+    (make-symbolic-link (expand-file-name "settings.json" canonical)
+                        (expand-file-name "settings.json" personal))
+    (agent-claude--reconcile-settings canonical (list personal))
+    (should-not (file-symlink-p (expand-file-name "settings.json" personal)))
+    (should (equal (agent-claude-test--settings personal)
+                   '((model . "opus") (hooks . ((a . 1))))))))
+
+(ert-deftest agent-claude-test-settings-model-stays-in-its-account ()
+  "A model chosen in one account changes neither the canonical nor another."
+  (agent-claude-test--with-settings-homes (root canonical personal forethought)
+    (agent-claude-test--write-json (expand-file-name "settings.json" canonical)
+                                   '((model . "opus") (theme . "dark")))
+    (agent-claude--reconcile-settings canonical (list personal))
+    (agent-claude--reconcile-settings canonical (list forethought))
+    (let ((file (expand-file-name "settings.json" personal)))
+      (agent-claude-test--write-json file '((model . "fable") (theme . "dark")))
+      (agent-claude-test--touch-later file))
+    (agent-claude--reconcile-settings canonical (list personal))
+    (agent-claude--reconcile-settings canonical (list forethought))
+    (should (equal (cdr (assq 'model (agent-claude-test--settings personal)))
+                   "fable"))
+    (should (equal (cdr (assq 'model (agent-claude-test--settings forethought)))
+                   "opus"))
+    (should (equal (cdr (assq 'model (agent-claude-test--settings canonical)))
+                   "opus"))))
+
+(ert-deftest agent-claude-test-settings-shared-key-reaches-every-account ()
+  "A shared key changed in one account goes to the canonical file and on."
+  (agent-claude-test--with-settings-homes (root canonical personal forethought)
+    (agent-claude-test--write-json (expand-file-name "settings.json" canonical)
+                                   '((model . "opus") (fastMode . t)))
+    (agent-claude--reconcile-settings canonical (list personal))
+    (agent-claude--reconcile-settings canonical (list forethought))
+    (let ((file (expand-file-name "settings.json" personal)))
+      (agent-claude-test--write-json file '((model . "opus") (fastMode . :json-false)))
+      (agent-claude-test--touch-later file))
+    (agent-claude--reconcile-settings canonical (list personal))
+    (agent-claude--reconcile-settings canonical (list forethought))
+    (dolist (home (list canonical personal forethought))
+      (should (eq (cdr (assq 'fastMode (agent-claude-test--settings home)))
+                  :json-false)))))
+
+(ert-deftest agent-claude-test-settings-canonical-change-keeps-local-values ()
+  "A canonical change reaches an account without overwriting its model."
+  (agent-claude-test--with-settings-homes (root canonical personal)
+    (let ((canonical-file (expand-file-name "settings.json" canonical)))
+      (agent-claude-test--write-json canonical-file '((model . "opus")))
+      (agent-claude--reconcile-settings canonical (list personal))
+      (let ((file (expand-file-name "settings.json" personal)))
+        (agent-claude-test--write-json file '((model . "fable")))
+        (agent-claude-test--touch-later file))
+      (agent-claude-test--write-json canonical-file
+                                     '((model . "sonnet") (hooks . ((b . 2)))))
+      (agent-claude--reconcile-settings canonical (list personal))
+      (should (equal (agent-claude-test--settings personal)
+                     '((model . "fable") (hooks . ((b . 2)))))))))
+
+(ert-deftest agent-claude-test-settings-pool-shares-latest-choice ()
+  "Accounts of one pool take the effort most recently chosen in either."
+  (agent-claude-test--with-settings-homes (root canonical one two)
+    (agent-claude-test--write-json
+     (expand-file-name "settings.json" canonical)
+     '((modelSettings . ((opus . ((effortLevel . "high")))))))
+    (agent-claude--reconcile-settings canonical (list one two))
+    (let ((file (expand-file-name "settings.json" two)))
+      (agent-claude-test--write-json
+       file '((modelSettings . ((opus . ((effortLevel . "low")))))))
+      (agent-claude-test--touch-later file))
+    (agent-claude--reconcile-settings canonical (list one two))
+    (dolist (home (list one two))
+      (should (equal (agent-claude-test--settings home)
+                     '((modelSettings . ((opus . ((effortLevel . "low")))))))))))
+
+(ert-deftest agent-claude-test-settings-unchanged-file-not-rewritten ()
+  "Reconciling twice leaves a home's file untouched the second time."
+  (agent-claude-test--with-settings-homes (root canonical personal)
+    (agent-claude-test--write-json (expand-file-name "settings.json" canonical)
+                                   '((model . "opus") (b . 1) (a . 2)))
+    (agent-claude--reconcile-settings canonical (list personal))
+    (let* ((file (expand-file-name "settings.json" personal))
+           (before (file-attribute-inode-number (file-attributes file))))
+      (agent-claude--reconcile-settings canonical (list personal))
+      (should (equal (file-attribute-inode-number (file-attributes file))
+                     before)))))
+
 ;;; agent-claude-test.el ends here

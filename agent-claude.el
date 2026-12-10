@@ -34,6 +34,7 @@
 (require 'agent-usage)
 (require 'agent-claude-cli)
 (require 'consult)
+(require 'filenotify)
 (require 'subr-x)
 (require 'transient)
 
@@ -237,7 +238,7 @@ Source: lobehub/lobe-icons (MIT).")
   :account-file 'agent-claude-account-file
   :shared-config-items 'agent-claude--shared-config-items
   :canonical-home "~/.claude/"
-  :account-init #'agent-claude--sync-account-json
+  :account-init #'agent-claude--account-init
   :usage-fetch #'agent-claude--usage-fetch
   :waiting-p #'agent-claude--reported-waiting-p
   :background-tasks-p #'agent-claude--reported-background-p
@@ -438,13 +439,15 @@ never prompts or touches the filesystem."
             agent-claude--account-auth-shadow-env)))
 
 (defconst agent-claude--shared-config-items
-  '("settings.json" "settings.local.json"
+  '("settings.local.json"
     "skills" "plugins" "projects" "memory" "history.jsonl")
   "Files and directories symlinked from `~/.claude/' into each account config dir.
 These items are shared across all accounts so that skills, plugins,
-project trust, memory, session history, permissions, and hooks are
-available regardless of which account is active.  Only OAuth
-credentials remain account-specific.")
+project trust, memory, session history and local permissions are
+available regardless of which account is active.  `settings.json' is
+not linked but rebuilt per account from the canonical one, so that the
+keys in `agent-claude-account-local-settings' stay per account; see
+`agent-claude--reconcile-settings'.")
 
 (defun agent-claude--sync-account-json (account)
   "Sync shared `.claude.json' state into ACCOUNT's config directory.
@@ -524,6 +527,283 @@ config.  For duplicate keys, prefers entries where
   "Return the expanded config homes of every configured Claude account."
   (mapcar (lambda (entry) (agent-account-home 'claude-code (car entry)))
           agent-claude-accounts))
+
+;;;;; Account settings
+
+(defcustom agent-claude-account-local-settings
+  '("model" "effortLevel" "modelSettings")
+  "Top-level `settings.json' keys each Claude account keeps for itself.
+Every account home has its own `settings.json', rebuilt from the
+canonical `~/.claude/settings.json' except for these keys, which keep
+the account's values.  `/model' and `/effort' write the model and the
+effort levels, so with the default a choice made in one account
+becomes that account's default and leaves the others alone.  Accounts
+in one pool share their values.  A change an account session makes to
+any other key is copied to the canonical file and from there to every
+account."
+  :type '(repeat string)
+  :group 'agent-claude)
+
+(defcustom agent-claude-settings-sync-delay 1.0
+  "Seconds after a `settings.json' change before accounts are reconciled.
+Changes in quick succession, including the writes reconciling itself
+makes, add up to one pass."
+  :type 'number
+  :group 'agent-claude)
+
+(defvar agent-claude--settings-watches nil
+  "File-notify descriptors of the directories holding `settings.json'.")
+
+(defvar agent-claude--settings-timer nil
+  "Timer that reconciles account settings after a change, or nil.")
+
+(defun agent-claude--account-init (account)
+  "Prepare Claude ACCOUNT's config home, as the backend's account-init.
+Sync its `.claude.json', reconcile the `settings.json' of its group, and
+watch the settings files for later changes."
+  (agent-claude--sync-account-json account)
+  (agent-claude--reconcile-account-settings account)
+  (agent-claude--watch-account-settings))
+
+(defun agent-claude--reconcile-account-settings (account)
+  "Reconcile the `settings.json' files of Claude ACCOUNT's group.
+The group is ACCOUNT's pool, or ACCOUNT alone.  See
+`agent-claude--reconcile-settings'."
+  (agent-claude--reconcile-settings
+   (agent-account--canonical-home 'claude-code)
+   (mapcar (lambda (member) (agent-account-home 'claude-code member))
+           (agent-claude--settings-group account))))
+
+(defun agent-claude--settings-group (account)
+  "Return the Claude accounts sharing settings with ACCOUNT, itself included."
+  (if-let* ((pool (agent-account-pool 'claude-code account)))
+      (agent-account-pool-members 'claude-code pool)
+    (list account)))
+
+(defun agent-claude--reconcile-settings (canonical homes)
+  "Reconcile the `settings.json' files of the account HOMES with CANONICAL.
+CANONICAL is the canonical config home and HOMES the homes of one
+group of accounts.  Each home keeps, beside its `settings.json', the
+settings last written there.  What a home's file changed since then is
+taken up first, oldest file first: changes to keys in
+`agent-claude-account-local-settings' become the group's values, and
+changes to any other key go to the canonical file.  Each home's file
+is then rewritten as the canonical settings with the group's values in
+place of the local keys.  A file is written only when its contents
+change, since running sessions reload the file when it changes."
+  (let* ((canonical-file (expand-file-name "settings.json" canonical))
+         (shared (or (agent-claude-cli-read-claude-json canonical-file)
+                     (error "Cannot read %s" canonical-file)))
+         (homes (seq-remove (lambda (home) (file-equal-p home canonical))
+                            homes))
+         (local (or (agent-claude--harvest-settings
+                     shared (agent-claude--settings-by-age homes))
+                    (agent-claude--seed-local-settings shared homes))))
+    (when (plist-get local :shared-changed)
+      (agent-claude-cli-write-claude-json canonical-file shared))
+    (dolist (home homes)
+      (agent-claude--write-account-settings
+       home (agent-claude--account-settings
+             shared (plist-get local :values))))))
+
+(defun agent-claude--settings-by-age (homes)
+  "Return HOMES ordered by their `settings.json' change time, oldest first."
+  (sort (copy-sequence homes)
+        :key (lambda (home)
+               (let ((file (expand-file-name "settings.json" home)))
+                 (if (file-exists-p file)
+                     (float-time (file-attribute-modification-time
+                                  (file-attributes file)))
+                   0)))))
+
+(defun agent-claude--harvest-settings (shared homes)
+  "Take up what the `settings.json' files of HOMES changed.
+SHARED, the canonical settings, receives changes to shared keys.
+Return nil when no home has settings written by reconciling yet,
+else a plist whose `:values' holds the group's local values and whose
+`:shared-changed' says whether SHARED changed."
+  (let (values shared-changed)
+    (dolist (home homes)
+      (when-let* ((base (agent-claude--read-settings-base home)))
+        (unless values
+          (setq values (agent-claude--local-settings base)))
+        (when-let* ((current (agent-claude--read-account-settings home)))
+          (when (agent-claude--apply-settings-changes
+                 base current values shared)
+            (setq shared-changed t)))))
+    (and values
+         (list :values values :shared-changed shared-changed))))
+
+(defun agent-claude--apply-settings-changes (base current values shared)
+  "Apply the keys CURRENT changed since BASE to VALUES or SHARED.
+Local keys go to VALUES and every other key to SHARED; a key CURRENT
+dropped is removed.  Return non-nil when SHARED changed."
+  (let (shared-changed)
+    (dolist (key (agent-claude--settings-keys base current))
+      (let ((old (gethash key base 'agent-claude--absent))
+            (new (gethash key current 'agent-claude--absent)))
+        (unless (agent-claude--json-equal old new)
+          (let ((table (if (agent-claude--local-setting-p key) values shared)))
+            (unless (eq table values)
+              (setq shared-changed t))
+            (if (eq new 'agent-claude--absent)
+                (remhash key table)
+              (puthash key new table))))))
+    shared-changed))
+
+(defun agent-claude--settings-keys (&rest tables)
+  "Return the distinct keys of the hash TABLES, in order of appearance."
+  (let (keys)
+    (dolist (table tables)
+      (maphash (lambda (key _) (unless (member key keys) (push key keys)))
+               table))
+    (nreverse keys)))
+
+(defun agent-claude--local-setting-p (key)
+  "Return non-nil when settings KEY is kept per account."
+  (member key agent-claude-account-local-settings))
+
+(defun agent-claude--local-settings (settings)
+  "Return a new hash table of the local keys of SETTINGS."
+  (let ((values (make-hash-table :test #'equal)))
+    (maphash (lambda (key value)
+               (when (agent-claude--local-setting-p key)
+                 (puthash key value values)))
+             settings)
+    values))
+
+(defun agent-claude--seed-local-settings (shared homes)
+  "Return the local values of a group whose HOMES were never reconciled.
+Take them from the first home whose `settings.json' is a file of its
+own, else from SHARED, the canonical settings, which a home whose file
+is still a link to the canonical one has been using."
+  (let ((own (seq-some (lambda (home)
+                         (let ((file (expand-file-name "settings.json" home)))
+                           (and (file-regular-p file)
+                                (not (file-symlink-p file))
+                                (agent-claude--read-account-settings home))))
+                       homes)))
+    (list :values (agent-claude--local-settings (or own shared)))))
+
+(defun agent-claude--account-settings (shared values)
+  "Return SHARED with the local keys' values replaced by VALUES.
+Keys keep SHARED's order; local keys SHARED lacks come last."
+  (let ((settings (make-hash-table :test #'equal)))
+    (maphash (lambda (key value)
+               (cond ((not (agent-claude--local-setting-p key))
+                      (puthash key value settings))
+                     ((gethash key values)
+                      (puthash key (gethash key values) settings))))
+             shared)
+    (maphash (lambda (key value)
+               (unless (gethash key settings)
+                 (puthash key value settings)))
+             values)
+    settings))
+
+(defun agent-claude--write-account-settings (home settings)
+  "Make SETTINGS the `settings.json' of account HOME, and record it.
+A `settings.json' that is a link, as homes had before settings were
+kept per account, is replaced by a file of its own."
+  (let ((file (expand-file-name "settings.json" home))
+        (base (agent-claude--settings-base-file home)))
+    (make-directory home t)
+    (unless (and (not (file-symlink-p file))
+                 (agent-claude--json-equal
+                  (agent-claude--read-account-settings home) settings))
+      (when (file-symlink-p file)
+        (delete-file file))
+      (agent-claude-cli-write-claude-json file settings))
+    (unless (agent-claude--json-equal
+             (agent-claude--read-settings-base home) settings)
+      (agent-claude-cli-write-claude-json base settings))))
+
+(defun agent-claude--read-account-settings (home)
+  "Return the settings in account HOME's `settings.json', or nil if missing.
+Signal an error when the file exists but cannot be read, so that a
+reconciling pass does not overwrite settings it could not take up."
+  (let ((file (expand-file-name "settings.json" home)))
+    (when (file-exists-p file)
+      (or (agent-claude-cli-read-claude-json file)
+          (error "Cannot read %s" file)))))
+
+(defun agent-claude--read-settings-base (home)
+  "Return the settings reconciling last wrote in account HOME, or nil."
+  (agent-claude-cli-read-claude-json
+   (agent-claude--settings-base-file home)))
+
+(defun agent-claude--settings-base-file (home)
+  "Return the file recording the settings last written in account HOME."
+  (expand-file-name ".agent-settings-base.json" home))
+
+(defun agent-claude--json-equal (a b)
+  "Return non-nil when the parsed JSON values A and B are equal.
+Objects are compared regardless of key order."
+  (cond ((and (hash-table-p a) (hash-table-p b))
+         (and (= (hash-table-count a) (hash-table-count b))
+              (catch 'differ
+                (maphash (lambda (key value)
+                           (unless (agent-claude--json-equal
+                                    value (gethash key b 'agent-claude--absent))
+                             (throw 'differ nil)))
+                         a)
+                t)))
+        ((and (vectorp a) (vectorp b))
+         (and (= (length a) (length b))
+              (seq-every-p #'identity
+                           (seq-mapn #'agent-claude--json-equal a b))))
+        (t (equal a b))))
+
+(defun agent-claude--watch-account-settings ()
+  "Reconcile account settings whenever a `settings.json' changes.
+Watch the canonical home and every account home, once per Emacs
+session.  Without file notification, settings are reconciled only when
+an account is synced, as at the start of each session."
+  (unless agent-claude--settings-watches
+    (if (not file-notify--library)
+        (message "agent-claude: no file notification; account settings sync only at session start")
+      (dolist (dir (cons (agent-account--canonical-home 'claude-code)
+                         (agent-claude--account-homes)))
+        (when (file-directory-p dir)
+          (push (file-notify-add-watch dir '(change)
+                                       #'agent-claude--settings-event)
+                agent-claude--settings-watches))))))
+
+(defun agent-claude--unwatch-account-settings ()
+  "Stop watching the `settings.json' files."
+  (mapc #'file-notify-rm-watch agent-claude--settings-watches)
+  (setq agent-claude--settings-watches nil)
+  (when (timerp agent-claude--settings-timer)
+    (cancel-timer agent-claude--settings-timer)
+    (setq agent-claude--settings-timer nil)))
+
+(defun agent-claude--settings-event (event)
+  "Schedule reconciling account settings when EVENT touches `settings.json'."
+  (when (seq-some (lambda (file)
+                    (and (stringp file)
+                         (equal (file-name-nondirectory file) "settings.json")))
+                  (nthcdr 2 event))
+    (when (timerp agent-claude--settings-timer)
+      (cancel-timer agent-claude--settings-timer))
+    (setq agent-claude--settings-timer
+          (run-at-time agent-claude-settings-sync-delay nil
+                       #'agent-claude--reconcile-all-settings))))
+
+(defun agent-claude--reconcile-all-settings ()
+  "Reconcile the settings of every group of Claude accounts.
+Report a group that fails in the echo area and go on with the rest."
+  (setq agent-claude--settings-timer nil)
+  (let (done)
+    (dolist (entry agent-claude-accounts)
+      (let ((group (agent-claude--settings-group (car entry))))
+        (unless (member group done)
+          (push group done)
+          (condition-case err
+              (agent-claude--reconcile-account-settings (car entry))
+            (error
+             (message "agent-claude: could not sync settings of %s: %s"
+                      (string-join group ", ")
+                      (error-message-string err)))))))))
 
 ;;;###autoload
 (defun agent-claude-select-account ()
