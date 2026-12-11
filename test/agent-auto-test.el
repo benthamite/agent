@@ -346,16 +346,14 @@ snoozed."
       (should-not (agent-session-snoozed-p (car agent-auto-test--buffers))))))
 
 (ert-deftest agent-auto-test-always-submits-the-brief ()
-  "Submit the brief of a Linear issue too, whatever its submit property.
-Started by hand such a task is left in the prompt to be edited."
+  "Submit the brief of a Linear issue too."
   (agent-auto-test--with root
-    (let ((agent-todo-submit-property "READY"))
-      (agent-auto-test--file
-       root (format "* TODO Issue :agent:\n:PROPERTIES:\n:DIR: %s\n:LINEAR_URL: https://linear.app/a/issue/A-1\n:END:\n"
-                    root))
-      (agent-auto-test--run)
-      (should (equal (plist-get (cdar agent-auto-test--started) :initial-prompt)
-                     "Issue\n\nStanding.")))))
+    (agent-auto-test--file
+     root (format "* TODO Issue :agent:\n:PROPERTIES:\n:DIR: %s\n:LINEAR_URL: https://linear.app/a/issue/A-1\n:END:\n"
+                  root))
+    (agent-auto-test--run)
+    (should (equal (plist-get (cdar agent-auto-test--started) :initial-prompt)
+                   "Issue\n\nStanding."))))
 
 (ert-deftest agent-auto-test-empty-body-stops-at-the-next-heading ()
   "Brief a ready task that has no body with its title and the instructions.

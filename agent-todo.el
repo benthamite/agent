@@ -82,19 +82,6 @@ selected account."
                  (string :tag "Property"))
   :group 'agent-todo)
 
-(defcustom agent-todo-submit-property nil
-  "Org property marking a TODO whose text is a ready prompt.
-When non-nil, it is the name of an org property.  A TODO whose own
-heading has that property, with any value but \"nil\", is submitted as
-it stands even when it is of a kind that is otherwise left in the
-prompt to be edited, as a Linear issue is; see
-`agent-org-linear-context'.  The property is not inherited from the
-headings above.  A plain TODO is submitted either way, so this option
-changes nothing for it."
-  :type '(choice (const :tag "Mark no TODO as a ready prompt" nil)
-                 (string :tag "Property"))
-  :group 'agent-todo)
-
 (defcustom agent-todo-backend nil
   "The backend a session started for a TODO runs on.
 Nil means the usual choice: the only registered backend, else the one
@@ -241,17 +228,6 @@ exist is reported and ignored."
                agent-todo-directory-property
                (abbreviate-file-name directory))
       nil)))
-
-(defun agent-todo-ready-prompt-p ()
-  "Return non-nil when the TODO at point is marked as a ready prompt.
-It is when its own heading has the property `agent-todo-submit-property'
-names; the headings above it are not consulted.  The TODO is the heading
-at point in an org buffer, or the heading the line at point shows in an
-agenda."
-  (and agent-todo-submit-property
-       (agent--at-org-entry
-        (lambda () (org-entry-get nil agent-todo-submit-property)))
-       t))
 
 (defun agent-todo--mark-in-progress (marker)
   "Set the TODO state at MARKER to `agent-todo-in-progress-keyword'.

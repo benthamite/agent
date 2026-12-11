@@ -191,10 +191,10 @@ Bring two photos.
     (agent-todo-test--context)))
 
 (ert-deftest agent-todo-test-property-options-default-to-nil ()
-  "Leave both property options off unless the user sets them."
-  (dolist (option '(agent-todo-directory-property agent-todo-submit-property))
-    (should (custom-variable-p option))
-    (should-not (eval (car (get option 'standard-value)) t))))
+  "Leave the directory property option off unless the user sets it."
+  (should (custom-variable-p 'agent-todo-directory-property))
+  (should-not (eval (car (get 'agent-todo-directory-property 'standard-value))
+                    t)))
 
 (ert-deftest agent-todo-test-directory-property-on-the-heading ()
   "Carry the directory the TODO's own property names, and still submit.
@@ -811,42 +811,6 @@ and where nothing may be asked.  Unset, the backend is asked as before."
       (should-not sessions))))
 
 ;;;; Submit property
-
-(ert-deftest agent-todo-test-ready-prompt-reads-the-heading-alone ()
-  "Mark a TODO as a ready prompt by its own property, whatever its value.
-A property on a heading above marks nothing below it, and neither does
-one whose value is \"nil\"."
-  (let ((contents "* Project
-:PROPERTIES:
-:BRIEF: t
-:END:
-** TODO Briefed task
-:PROPERTIES:
-:BRIEF: 2026-11-17
-:END:
-** TODO Bare task
-** TODO Valueless task
-:PROPERTIES:
-:BRIEF:
-:END:
-** TODO Declined task
-:PROPERTIES:
-:BRIEF: nil
-:END:
-"))
-    (let ((agent-todo-submit-property "BRIEF"))
-      (should (eq (agent-todo-test--at "Briefed task" contents
-                    (agent-todo-ready-prompt-p))
-                  t))
-      (should (agent-todo-test--at "Valueless task" contents
-                (agent-todo-ready-prompt-p)))
-      (should-not (agent-todo-test--at "Bare task" contents
-                    (agent-todo-ready-prompt-p)))
-      (should-not (agent-todo-test--at "Declined task" contents
-                    (agent-todo-ready-prompt-p))))
-    (let ((agent-todo-submit-property nil))
-      (should-not (agent-todo-test--at "Briefed task" contents
-                    (agent-todo-ready-prompt-p))))))
 
 (provide 'agent-todo-test)
 ;;; agent-todo-test.el ends here

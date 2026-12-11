@@ -80,8 +80,7 @@ The file is written to disk so that an agenda can be built from it."
   (agent-org-linear-test--with-file
     (agent-test-helper-in-agenda "Agree on"
       (let ((context (agent-org-linear-test--context)))
-        (should (plist-member context :submit))
-        (should-not (plist-get context :submit))
+        (should (eq (plist-get context :submit) t))
         (should-not (plist-get context :directory))
         (should (equal (plist-get context :payload)
                        "Agree on the pipeline version\n\nAsk Peter which one.\n\nLinear issue: https://linear.app/acme/issue/AS-33/agree"))
@@ -185,7 +184,7 @@ The agenda is rebuilt, so its line shows the new keyword."
       (delete-directory elsewhere t)
       (delete-directory root t))))
 
-;;;; Directory and submit properties
+;;;; Directory property
 
 (defconst agent-org-linear-test--brief-contents
   "#+TODO: TODO DOING | DONE
@@ -197,13 +196,9 @@ The agenda is rebuilt, so its line shows the new keyword."
 ** TODO Synced brief
 :PROPERTIES:
 :LINEAR_URL: https://linear.app/acme/issue/AS-40/synced
-:BRIEF: t
 :END:
 Do all of it.
 ** TODO Unsynced brief
-:PROPERTIES:
-:BRIEF: t
-:END:
 Do the rest.
 ** TODO Tracked issue
 :PROPERTIES:
@@ -212,8 +207,7 @@ Do the rest.
 "
   "A project heading naming its directory, with the tasks filed under it.
 It is a format string taking that directory.  Two of the tasks are
-marked as ready prompts, one a Linear issue and one not yet synced, and
-the third is an issue that is not marked.")
+Linear issues, and the third is not yet synced.")
 
 (defmacro agent-org-linear-test--with-brief-file (directory &rest body)
   "Evaluate BODY in a buffer visiting tasks whose project names DIRECTORY."
@@ -241,39 +235,24 @@ NAMED is bound to its directory, created under ROOT, which is where
                   (list (list :label "research-stages" :directory ,named)))))
        ,@body)))
 
-(ert-deftest agent-org-linear-test-context-submits-a-ready-prompt ()
-  "Submit an issue marked as a ready prompt, and leave any other to edit.
+(ert-deftest agent-org-linear-test-context-submits-every-issue ()
+  "Submit every issue, and suggest the named project as its directory.
 The issue's URL still follows the prompt."
-  (agent-org-linear-test--with-brief-file "/nonexistent"
-    (let ((agent-todo-submit-property "BRIEF")
-          (agent-todo-directory-property nil))
-      (let ((context (agent-org-linear-test--context-at "Synced brief")))
-        (should (eq (plist-get context :submit) t))
-        (should (equal (plist-get context :payload)
-                       "Synced brief\n\nDo all of it.\n\nLinear issue: https://linear.app/acme/issue/AS-40/synced")))
-      (let ((context (agent-org-linear-test--context-at "Tracked issue")))
-        (should (plist-member context :submit))
-        (should-not (plist-get context :submit))))))
-
-(ert-deftest agent-org-linear-test-context-ignores-the-mark-when-unset ()
-  "Leave a marked issue in the prompt while the submit option is nil.
-Its directory property is not read either, so the named project is
-suggested as before."
   (agent-test-helper-with-directory root
     (agent-org-linear-test--with-named-project named root
       (agent-org-linear-test--with-brief-file root
-        (let* ((agent-todo-submit-property nil)
-               (agent-todo-directory-property nil)
-               (context (agent-org-linear-test--context-at "Synced brief")))
-          (should (plist-member context :submit))
-          (should-not (plist-get context :submit))
-          (should-not (plist-member context :directory))
-          (should (equal (plist-get context :suggested-directory) named)))))))
+        (let ((agent-todo-directory-property nil))
+          (dolist (heading '("Synced brief" "Tracked issue"))
+            (let ((context (agent-org-linear-test--context-at heading)))
+              (should (eq (plist-get context :submit) t))
+              (should-not (plist-member context :directory))
+              (should (equal (plist-get context :suggested-directory)
+                             named)))))))))
 
 (ert-deftest agent-org-linear-test-context-carries-the-property-directory ()
   "Carry the directory a heading above the issue names, and suggest none.
-The account's project sources are not read for it.  An unmarked issue is
-still left in the prompt, and a running session wants no directory."
+The account's project sources are not read for it, the issue is
+submitted, and a running session wants no directory."
   (agent-test-helper-with-directory root
     (cl-letf (((symbol-function 'agent-project-candidates)
                (lambda (_account) (error "Consulted the project sources"))))
@@ -282,7 +261,7 @@ still left in the prompt, and a running session wants no directory."
           (let ((context (agent-org-linear-test--context-at "Tracked issue")))
             (should (equal (plist-get context :directory) root))
             (should-not (plist-member context :suggested-directory))
-            (should-not (plist-get context :submit)))
+            (should (eq (plist-get context :submit) t)))
           (let* ((agent--context-wants-directory nil)
                  (context (agent-org-linear-test--context-at "Tracked issue")))
             (should-not (plist-member context :directory))
@@ -301,13 +280,12 @@ still left in the prompt, and a running session wants no directory."
             (should (string-match-p "Ignoring the DIR property" messages))))))))
 
 (ert-deftest agent-org-linear-test-brief-routes-alike-synced-or-not ()
-  "Route a marked task from the agenda the same with or without a URL.
+  "Route a task from the agenda the same with or without a URL.
 Either way it starts in the directory its project heading names, with
 its text submitted; only the extractor differs, and the issue's URL."
   (agent-test-helper-with-directory root
     (agent-org-linear-test--with-brief-file root
       (let ((agent-todo-directory-property "DIR")
-            (agent-todo-submit-property "BRIEF")
             contexts)
         (agent-test-helper-in-agenda "Synced brief"
           (dolist (heading '("Synced brief" "Unsynced brief"))

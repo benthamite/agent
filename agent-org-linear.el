@@ -52,11 +52,10 @@
   "Route the Linear issue at point to an AI session.
 The issue is the heading at point in the file `org-linear' mirrors, or
 the heading the agenda line at point shows.  Start a session in a
-project ranked by the issue's Linear project and text, and type the
-issue into its prompt for editing before it is sent.  An issue that
+project ranked by the issue's Linear project and text, and submit the
+issue there, as for any org TODO.  An issue that
 `agent-todo-directory-property' names a directory for starts there
-instead, and one `agent-todo-submit-property' marks is submitted.  With
-prefix argument EXISTING type it into a running session's prompt
+instead.  With prefix argument EXISTING send it to a running session
 instead.  An issue that already records a session has that session shown
 or resumed instead, and a double prefix argument starts a new one all
 the same; see `agent-recorded-session-functions'."
@@ -67,11 +66,8 @@ the same; see `agent-recorded-session-functions'."
   "Call CALLBACK with the context for the Linear issue at point.
 The context is the issue's org TODO context, see `agent-todo-context',
 with the issue's URL added to the payload and its Linear project's name
-put first in the text the project is ranked by.  Unlike a TODO the
-payload is not submitted: an issue is written for the people tracking
-it, not as a prompt, so it is left in the prompt to be edited.  An issue
-marked as a ready prompt is the exception, and is submitted; see
-`agent-todo-submit-property'.  When a directory is wanted and the
+put first in the text the project is ranked by.  The payload is
+submitted, as a TODO's is.  When a directory is wanted and the
 account has a project named like the Linear project, that directory is
 suggested, so the project reader opens on it; see
 `agent-project-named-directory'.  Nothing is suggested for an issue
@@ -79,8 +75,7 @@ whose TODO context already carries a directory; see
 `agent-todo-directory-property'."
   (let ((url (or (agent--at-org-entry (lambda () (org-entry-get nil "LINEAR_URL")))
                  (user-error "No Linear issue at point")))
-        (project (agent--at-org-entry #'agent-org-linear--project-name))
-        (submit (agent-todo-ready-prompt-p)))
+        (project (agent--at-org-entry #'agent-org-linear--project-name)))
     (agent-todo-context
      (lambda (context)
        (let ((payload (format "%s\n\nLinear issue: %s"
@@ -91,7 +86,6 @@ whose TODO context already carries a directory; see
                           (thread-first context
                                         (copy-sequence)
                                         (plist-put :payload payload)
-                                        (plist-put :submit submit)
                                         (plist-put :text
                                                    (if project
                                                        (format "Linear project: %s\n%s"
