@@ -572,7 +572,7 @@ The =gptel= classifier requests used by backtrace debugging and project ranking 
 #+vindex: agent-setup-package-directory
 The package ships three skills in =etc/skills/=, each written for both Claude Code and Codex:
 
-- =handoff= prepares the prompt for a fresh session and saves it where ~agent-handoff~ reads it. That command needs this skill, or one of your own that writes the same file.
+- =handoff= prepares the prompt for a fresh session and saves it where ~agent-handoff~ reads it. That command needs this skill, or one of your own that writes the same file. When the current session is to carry on and the user has authorized a separate one, the skill instead starts that session and delivers the prompt with =agent-send=.
 - =live-session-status= reports what another live session is doing by reading its transcript.
 - =message-agent-session= sends a message to another live session with =bin/agent-send=.
 

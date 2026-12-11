@@ -237,9 +237,10 @@ ANSWER is t, nil, or `fail' to signal an error when asked."
   (let ((agent-setup-package-directory nil))
     (dolist (skill '("handoff" "live-session-status" "message-agent-session"))
       (should (member skill (agent-setup--bundled-skills))))
-    (should (file-executable-p
-             (expand-file-name "message-agent-session/scripts/agent-send"
-                               (agent-setup--skills-source))))))
+    (dolist (skill '("handoff" "message-agent-session"))
+      (should (file-executable-p
+               (expand-file-name (concat skill "/scripts/agent-send")
+                                 (agent-setup--skills-source)))))))
 
 (provide 'agent-setup-test)
 ;;; agent-setup-test.el ends here

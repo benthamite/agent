@@ -702,7 +702,7 @@ The package ships three skills in @samp{etc/skills/}@comma{} each written for bo
 
 @itemize
 @item
-@samp{handoff} prepares the prompt for a fresh session and saves it where @code{agent-handoff} reads it. That command needs this skill@comma{} or one of your own that writes the same file.
+@samp{handoff} prepares the prompt for a fresh session and saves it where @code{agent-handoff} reads it. That command needs this skill@comma{} or one of your own that writes the same file. When the current session is to carry on and the user has authorized a separate one@comma{} the skill instead starts that session and delivers the prompt with @samp{agent-send}.
 @item
 @samp{live-session-status} reports what another live session is doing by reading its transcript.
 @item
