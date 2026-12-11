@@ -2213,6 +2213,20 @@ rebuild of an agenda that searches for tags asks for the search again."
       (agent-auto--start-marked)
     (agent-auto--act-on-task existing)))
 
+;;;###autoload
+(defun agent-act-on-tasks-other-window (&optional existing)
+  "Act on the Org task at point as `agent-act-on-tasks' does, in another window.
+The session started on the task, or the one it records, is shown in a
+window other than the selected one, and the selected window stays
+selected, so that you can go on moving through the list while the
+session works.  EXISTING is the prefix argument, as for
+`agent-act-on-tasks'.  With lines marked in the agenda, the command
+starts a session on each marked task, as `agent-act-on-tasks' does, and
+shows none of them."
+  (interactive "P")
+  (let ((agent-show-session-elsewhere t))
+    (agent-act-on-tasks existing)))
+
 (defun agent-auto--act-on-task (existing)
   "Act on the Org task at point, with EXISTING as the prefix argument.
 A task that is closed is refused; see `agent-act-on-tasks'."
@@ -3502,6 +3516,7 @@ on their sessions: on the task at point, or on the marked tasks.")
 ;; an update does, would otherwise leave the keymap with the keys of the
 ;; old code.  Keys the user bound in the keymap stay.
 (keymap-set agent-task-keys-mode-map "s" #'agent-act-on-tasks)
+(keymap-set agent-task-keys-mode-map "o" #'agent-act-on-tasks-other-window)
 (keymap-set agent-task-keys-mode-map "S" #'agent-link-session)
 (keymap-set agent-task-keys-mode-map "D" #'agent-delegate-tasks)
 (keymap-set agent-task-keys-mode-map "Y" #'agent-decide)

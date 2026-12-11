@@ -3742,6 +3742,44 @@ command shows that session and starts nothing."
                                                     "AGENT_SESSION")
                          (buffer-name (car agent-auto-test--buffers)))))))))
 
+(ert-deftest agent-auto-test-act-on-tasks-other-window-keeps-the-agenda ()
+  "Show the session of the task at point in another window, the agenda selected.
+That holds for the session started on the task, and for the session the
+task records, shown the next time.  The agenda's window keeps the agenda,
+which the task's move to in progress builds again, and stays selected.  The backend shows the session it starts, as a real
+one does, and the frame has a second window, as a batch frame is too
+small to split."
+  (agent-auto-test--with root
+    (let ((file (agent-auto-test--listed-tasks root "Fix it"))
+          (start (symbol-function 'agent-auto-test--start-session)))
+      (cl-letf (((symbol-function 'display-buffer)
+                 agent-auto-test--display-buffer)
+                ((symbol-function 'agent-auto-test--start-session)
+                 (lambda (&rest arguments)
+                   (pop-to-buffer (apply start arguments)))))
+        (agent-auto-test--acting shown
+          (with-current-buffer (find-file-noselect file)
+            (agent-test-helper-in-agenda "Fix it"
+              (let ((agenda (buffer-name)))
+                (dolist (_ '(start show))
+                  (save-window-excursion
+                    (delete-other-windows)
+                    (set-window-buffer (selected-window) (get-buffer agenda))
+                    (set-window-buffer (split-window)
+                                       (get-buffer-create "*Messages*"))
+                    (let ((window (selected-window)))
+                      (setq shown nil)
+                      (save-current-buffer (agent-act-on-tasks-other-window))
+                      (let ((session (car agent-auto-test--buffers)))
+                        (should (= (length agent-auto-test--started) 1))
+                        (should (equal shown (list session)))
+                        (should (eq (selected-window) window))
+                        (should (equal (buffer-name (window-buffer window))
+                                       agenda))
+                        (should (get-buffer-window session))
+                        (should-not (eq (get-buffer-window session)
+                                        window))))))))))))))
+
 ;; `agent-act-on-thing-at-point' goes back to the session a closed task
 ;; records.  A key typed on a line of a list is typed on what the line
 ;; shows, and the line of a task closed a moment ago is still there.

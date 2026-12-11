@@ -5145,6 +5145,14 @@ THING goes at the end when NEXT is nil."
   (cdr (seq-find (lambda (thing) (funcall (car thing)))
                  agent-at-point-things)))
 
+(defvar agent-show-session-elsewhere nil
+  "Non-nil to show a session acted on in another window, keeping this one.
+`agent-act-on-thing-at-point' reads it when called and keeps its value
+for the session it shows later, once the thing's context is extracted:
+the session is then shown in a window other than the selected one, and
+the selected window stays selected.  Bind it around a call, as
+`agent-act-on-tasks-other-window' does.")
+
 (defun agent--act-on-context (extractor existing)
   "Extract a context with EXTRACTOR and deliver it to a session.
 With EXISTING non-nil the context goes to a running session chosen by
@@ -5167,8 +5175,11 @@ extractor whose symbol has the `agent-names-session' property answers
 with an existing session, so no backend or account is resolved for it
 and nothing is prompted for."
   (let* ((fresh (equal existing '(16)))
-         (existing (and existing (not fresh))))
-    (unless (and (not existing) (not fresh) (agent--show-recorded-session))
+         (existing (and existing (not fresh)))
+         (elsewhere agent-show-session-elsewhere))
+    (unless (and (not existing) (not fresh)
+                 (agent--showing-session elsewhere
+                                         #'agent--show-recorded-session))
       (let* ((origin (current-buffer))
              (names-session (and (symbolp extractor)
                                  (get extractor 'agent-names-session)))
@@ -5181,8 +5192,41 @@ and nothing is prompted for."
              (agent--context-account (cdr target)))
         (funcall extractor
                  (lambda (context)
-                   (agent--deliver-context context existing origin
-                                           target)))))))
+                   (agent--showing-session
+                    elsewhere
+                    (lambda ()
+                      (agent--deliver-context context existing origin
+                                              target)))))))))
+
+(defun agent--showing-session (elsewhere function)
+  "Call FUNCTION, showing the session it shows elsewhere when ELSEWHERE.
+With ELSEWHERE non-nil, the buffers FUNCTION displays go to a window
+other than the selected one, also those it switches to, and the selected
+window stays selected; see `agent-show-session-elsewhere'.  Return what
+FUNCTION returns."
+  (if elsewhere
+      (let ((kept (selected-window)))
+        (save-selected-window
+          (let ((display-buffer-overriding-action
+                 `((,(lambda (buffer alist)
+                       (agent--display-beside kept buffer alist)))))
+                (switch-to-buffer-obey-display-actions t))
+            (funcall function))))
+    (funcall function)))
+
+(defun agent--display-beside (kept buffer alist)
+  "Display BUFFER in a window other than KEPT, and return that window.
+It is the window already showing BUFFER, else another window of KEPT's
+frame, else a new one split from KEPT.  ALIST is the display action's
+alist.  Measuring from KEPT rather than from the selected window keeps
+BUFFER out of KEPT after a backend that shows its session has selected
+it.  Nil when KEPT is no longer live, so that the next action is tried."
+  (when (window-live-p kept)
+    (with-selected-window kept
+      (let ((alist (cons '(inhibit-same-window . t) alist)))
+        (or (display-buffer-reuse-window buffer alist)
+            (display-buffer-use-some-window buffer alist)
+            (display-buffer-pop-up-window buffer alist))))))
 
 (defun agent--show-recorded-session ()
   "Show the session the thing at point already has; return its buffer, or nil.
