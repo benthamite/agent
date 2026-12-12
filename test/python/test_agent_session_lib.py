@@ -361,6 +361,161 @@ class CorrelatedEvidenceTests(unittest.TestCase):
                    self.assistant(stop_reason="end_turn"))
         self.assertIsNone(self.terminal())
 
+    # A synthetic Codex review turn, in the shape codex-cli 0.177.3 records:
+    # context Codex writes itself, the prompt, work, and a marked final answer.
+
+    MARKER = "REVIEW COMPLETE: synthetic-run"
+    CONTEXT = "# AGENTS.md instructions for /synthetic\n\n<INSTRUCTIONS>fixture</INSTRUCTIONS>"
+    ENVIRONMENT = "<environment_context><cwd>/synthetic</cwd></environment_context>"
+
+    @staticmethod
+    def codex_labelled(kinds, *texts, turn="turn-1"):
+        """A Codex user-role message whose parts Codex labelled with KINDS."""
+        return {"type": "response_item", "payload": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": text} for text in texts],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": turn, "content_item_kinds": list(kinds)}}}
+
+    @staticmethod
+    def codex_event(kind, turn="turn-1", **values):
+        return {"type": "event_msg", "payload": {"type": kind, "turn_id": turn, **values}}
+
+    def codex_work(self, call):
+        return [self.codex("reasoning", summary=[]),
+                self.codex("custom_tool_call", name="exec", call_id=call, input="fixture"),
+                self.codex("custom_tool_call_output", call_id=call, output="fixture"),
+                self.codex_event("token_count")]
+
+    def codex_completion(self, turn="turn-1"):
+        final = "Two synthetic findings.\n\n" + self.MARKER
+        return [self.codex(role="assistant", phase="final_answer",
+                           content=[{"type": "output_text", "text": final}]),
+                self.codex_event("token_count", turn),
+                self.codex_event("task_complete", turn, last_agent_message=final)]
+
+    def codex_review_turn(self, *mid_turn):
+        """The records of one review turn, with MID_TURN between two tool calls."""
+        return [
+            {"type": "session_meta", "payload": {"id": "fixture-id", "cwd": "/synthetic"}},
+            self.codex_event("task_started"),
+            self.codex(role="developer",
+                       content=[{"type": "input_text", "text": "base instructions"}]),
+            self.codex_labelled(
+                ["agents_md.instructions", "environments.environment_context"],
+                self.CONTEXT, self.ENVIRONMENT),
+            {"type": "world_state", "payload": {"full": True, "state": {}}},
+            {"type": "turn_context", "payload": {"turn_id": "turn-1", "cwd": "/synthetic"}},
+            self.codex_labelled(["user.text"], self.prompt),
+            self.codex_event("item_completed", item={
+                "type": "UserMessage", "content": [{"type": "text", "text": self.prompt}]}),
+            self.codex(role="assistant", phase="commentary",
+                       content=[{"type": "output_text", "text": "Reading the plan."}]),
+            *self.codex_work("call-1"),
+            *mid_turn,
+            *self.codex_work("call-2"),
+            *self.codex_completion(),
+        ]
+
+    def codex_context_update(self):
+        """What Codex writes when its context changes while a turn runs."""
+        return [self.codex_labelled(["agents_md.instructions"], self.CONTEXT + " changed"),
+                {"type": "world_state", "payload": {
+                    "full": False, "state": {"agents_md": {"text": "fixture changed"}}}}]
+
+    def test_codex_context_injected_mid_turn_does_not_end_the_prompt_turn(self):
+        self.write(*self.codex_review_turn())
+        self.assertEqual(self.terminal()["kind"], "complete")
+        # The reported case: the instruction files changed while the review ran.
+        self.write(*self.codex_review_turn(*self.codex_context_update()))
+        returned = self.terminal()
+        self.assertEqual(returned["kind"], "complete")
+        self.assertEqual(returned["text"].splitlines()[-1], self.MARKER)
+        # The final answer itself is the candidate before the turn's completion event.
+        self.write(*self.codex_review_turn(*self.codex_context_update())[:-2])
+        returned = self.terminal()
+        self.assertEqual(returned["kind"], "message")
+        self.assertEqual(returned["text"].splitlines()[-1], self.MARKER)
+        # Either recognized kind, alone or together, is context.
+        for kinds, texts in (
+                (["environments.environment_context"], [self.ENVIRONMENT]),
+                (["agents_md.instructions", "environments.environment_context"],
+                 [self.CONTEXT, self.ENVIRONMENT])):
+            with self.subTest(kinds=kinds):
+                self.write(*self.codex_review_turn(self.codex_labelled(kinds, *texts)))
+                self.assertEqual(self.terminal()["kind"], "complete")
+        # Context written between the final answer and the completion keeps the return.
+        records = self.codex_review_turn()
+        self.write(*records[:-1], *self.codex_context_update(), records[-1])
+        self.assertEqual(self.terminal()["kind"], "complete")
+
+    def test_codex_user_message_mid_turn_still_ends_the_prompt_turn(self):
+        # Only the kinds Codex records make a message context; its text never does.
+        refusing = {
+            "a later prompt": self.codex_labelled(["user.text"], "unrelated follow-up"),
+            "context text labelled as a prompt": self.codex_labelled(["user.text"], self.CONTEXT),
+            "context text with no kinds recorded": MarkerDeliveredTests.codex_user(self.CONTEXT),
+            "an unrecognized kind": self.codex_labelled(["unknown.kind"], self.CONTEXT),
+            "a prompt beside context": self.codex_labelled(
+                ["agents_md.instructions", "user.text"], self.CONTEXT, "follow-up"),
+            "fewer kinds than parts": self.codex_labelled(
+                ["agents_md.instructions"], self.CONTEXT, "follow-up"),
+            "more kinds than parts": self.codex_labelled(
+                ["agents_md.instructions", "environments.environment_context"], self.CONTEXT),
+            "a kind that is not a string": self.codex_labelled([None], self.CONTEXT),
+        }
+        for name, record in refusing.items():
+            with self.subTest(name):
+                self.write(*self.codex_review_turn(record))
+                self.assertIsNone(self.terminal())
+                # Context that follows a user message does not give the turn back.
+                self.write(*self.codex_review_turn(record, *self.codex_context_update()))
+                self.assertIsNone(self.terminal())
+
+    def test_codex_later_user_turn_after_injected_context_still_refuses(self):
+        later = [self.codex_event("task_started", "turn-2"),
+                 *self.codex_context_update(),
+                 self.codex_labelled(["user.text"], "unrelated follow-up", turn="turn-2"),
+                 *self.codex_completion("turn-2")]
+        self.write(*self.codex_review_turn(*self.codex_context_update()), *later)
+        self.assertIsNone(self.terminal())
+        # Without the later prompt, context at the next turn's start changes nothing.
+        self.write(*self.codex_review_turn(), *later[:3])
+        self.assertEqual(self.terminal()["kind"], "complete")
+
+    def test_codex_context_bearing_the_marker_is_not_a_delivery_receipt(self):
+        context = self.codex_labelled(["agents_md.instructions"],
+                                      "instructions quoting RECEIPT: unique-attempt")
+        self.write(context)
+        self.assertFalse(session._marker_delivered(str(self.path), 0, "RECEIPT:"))
+        self.assertIsNone(session._user_marker_offset(self.path, "RECEIPT:"))
+        self.write(context, self.codex_labelled(["user.text"], self.prompt))
+        self.assertTrue(session._marker_delivered(
+            str(self.path), 0, "RECEIPT:", expected_prompt_sha256=self.sha))
+        self.assertEqual(
+            session._user_marker_offset(self.path, "RECEIPT:", expected_prompt_sha256=self.sha),
+            len(json.dumps(context)) + 1)
+
+    def test_codex_context_message_requires_one_recognized_kind_per_text_part(self):
+        kinds = session.CODEX_USER_CONTEXT_KINDS
+        payload = self.codex_labelled(["agents_md.instructions"], self.CONTEXT)["payload"]
+        self.assertTrue(session.codex_context_message(payload, kinds))
+        self.assertFalse(session.codex_context_message(payload, {"another.kind"}))
+        malformed = (
+            {"content": "not a list"}, {"content": []},
+            {"content": [{"type": "output_text", "text": self.CONTEXT}]},
+            {"content": [{"type": "input_text", "text": None}]},
+            {"content": ["not a part"]},
+            {"internal_chat_message_metadata_passthrough": None},
+            {"internal_chat_message_metadata_passthrough": {}},
+            {"internal_chat_message_metadata_passthrough": {
+                "content_item_kinds": "agents_md.instructions"}},
+            {"internal_chat_message_metadata_passthrough": {"content_item_kinds": []}},
+        )
+        for change in malformed:
+            with self.subTest(change=change):
+                self.assertFalse(session.codex_context_message({**payload, **change}, kinds))
+
     def test_claude_tool_use_text_is_output_but_not_a_return(self):
         self.write(self.user(), self.assistant(stop_reason="tool_use", extra={
             "type": "tool_use", "id": "toolu_fixture", "name": "Read", "input": {}}))

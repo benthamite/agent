@@ -429,6 +429,8 @@ def _user_message_text(obj: dict[str, Any]) -> str | None:
     Handles the Codex app-server shape (``response_item`` / ``message`` /
     ``role: user`` with ``input_text`` parts) and the Claude Code shape
     (``type: user`` with a string or ``text``-part list under ``message``).
+    A user-role record the CLI wrote itself is not a user message: see
+    `_injected_codex_user_record' and `_injected_claude_user_record'.
     """
     if not isinstance(obj, dict):
         return None
@@ -439,6 +441,8 @@ def _user_message_text(obj: dict[str, Any]) -> str | None:
         and payload.get("type") == "message"
         and payload.get("role") == "user"
     ):
+        if _injected_codex_user_record(payload):
+            return None
         content = payload.get("content")
         return _text_parts(content, "input_text")
     message = obj.get("message")
@@ -450,6 +454,46 @@ def _user_message_text(obj: dict[str, Any]) -> str | None:
             return None
         return text
     return None
+
+
+# Codex gives the model its instruction files (AGENTS.md) and its description
+# of the environment as user-role messages it writes itself: when a session
+# starts, and again when either changes, at the start of a later turn or in
+# the middle of a running one (observed with codex-cli 0.177.3, 2026-12-12: an
+# `agents_md.instructions' message between two tool calls, with no turn start
+# and no `UserMessage' item, after which the turn carried on to its final
+# answer).  They open no operator turn, so they must not end the turn of the
+# prompt before them.  Codex labels each part of a message with its kind, in
+# `internal_chat_message_metadata_passthrough.content_item_kinds'; the parts
+# of a prompt someone submitted are `user.text'.  The kinds below are the only
+# user-role context recognized: a message with any other kind, or with no
+# kinds recorded, is a user message whatever its text says.
+CODEX_USER_CONTEXT_KINDS = frozenset({
+    "agents_md.instructions", "environments.environment_context",
+})
+
+
+def codex_context_message(payload: dict[str, Any], kinds: Any) -> bool:
+    """Return whether Codex labels every part of message PAYLOAD as one of KINDS.
+
+    PAYLOAD is the payload of a ``response_item`` / ``message`` record.  It
+    must hold at least one part, every part must be ``input_text``, and Codex
+    must have recorded one kind per part, each of them in KINDS.  The text
+    itself is never consulted.
+    """
+    content = payload.get("content")
+    metadata = payload.get("internal_chat_message_metadata_passthrough")
+    recorded = metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
+    return (isinstance(content, list) and bool(content)
+            and isinstance(recorded, list) and len(recorded) == len(content)
+            and all(isinstance(part, dict) and part.get("type") == "input_text"
+                    and isinstance(part.get("text"), str) and isinstance(kind, str)
+                    and kind in kinds for part, kind in zip(content, recorded)))
+
+
+def _injected_codex_user_record(payload: dict[str, Any]) -> bool:
+    """Return whether a Codex user-role message is context Codex wrote itself."""
+    return codex_context_message(payload, CODEX_USER_CONTEXT_KINDS)
 
 
 # Claude Code wakes a session with user-role records it writes itself: a
@@ -1148,6 +1192,8 @@ def latest_transcript_return(
     require authoritative waiting state. Claude records can have a null stop
     reason; text-only returns are eligible, but tool use, reasoning-only
     output, explicit non-final phases and later activity invalidate them.
+    Every user message starts another turn; a user-role record the CLI wrote
+    itself (`_user_message_text') is not one, so the turn carries on past it.
     """
     candidate = None
     current_turn = expected_prompt_sha256 is None
