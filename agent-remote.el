@@ -167,6 +167,15 @@ loaded, whatever the file now says.")
 (defconst agent-remote--version-placeholder "__AGENT_REMOTE_VERSION__"
   "Text in the page that serving it replaces with `agent-remote--version'.")
 
+(defconst agent-remote--backlog 128
+  "How many connections may wait for the server to accept them.
+Emacs's default is 5.  On 12 Dec 2026 phone connections were held
+before Emacs could accept them, filling those 5 slots, and the kernel
+then refused every new connection, the phone's included, until the
+held ones were released minutes later.  What held them was not
+established; a larger backlog keeps a few held connections from
+locking the phone out, without removing their cause.")
+
 (defvar agent-remote--server nil
   "The listening server process, or nil when the server is stopped.")
 
@@ -282,7 +291,7 @@ requests must name is looked up when the first request arrives."
   (setq agent-remote--server
         (make-network-process
          :name "agent-remote"
-         :server t
+         :server agent-remote--backlog
          :host agent-remote-listen-address
          :service agent-remote-port
          :family 'ipv4
