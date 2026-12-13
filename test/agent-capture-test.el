@@ -272,4 +272,151 @@ PROMPTS is a list of (TITLE . TEXT).  `sent' collects what is sent."
     (should (eq (get-text-property 0 'agent-prompt candidate) prompt))))
 
 (provide 'agent-capture-test)
+;;;; Following a conversation
+
+(defvar agent-capture-test--sessions nil
+  "The live session buffers of the test under way.")
+
+(defmacro agent-capture-test--with-conversations (&rest body)
+  "Run BODY with backend `one' registered and a capture directory of its own.
+Its sessions are the live buffers `agent-capture-test--session' made."
+  (declare (indent 0) (debug t))
+  `(let ((agent-backends nil)
+         (agent-capture-test--sessions nil)
+         (agent-prompt-capture-directory
+          (file-name-as-directory (make-temp-file "agent-prompts" t)))
+         (agent-prompt-capture-auto-save-delay nil))
+     (unwind-protect
+         (progn
+           (apply #'agent-register-backend
+                  'one
+                  (agent-capture-test--backend
+                   :buffer-p (lambda (buffer)
+                               (memq buffer agent-capture-test--sessions))
+                   :find-all-buffers
+                   (lambda ()
+                     (seq-filter #'buffer-live-p agent-capture-test--sessions))))
+           ,@body)
+       (mapc #'kill-buffer
+             (seq-filter #'buffer-live-p agent-capture-test--sessions))
+       (delete-directory agent-prompt-capture-directory t))))
+
+(defun agent-capture-test--session (instance &optional id)
+  "Return a new session buffer named INSTANCE whose session id is ID."
+  (let ((buffer (generate-new-buffer (format "*one:/tmp/:%s*" instance))))
+    (with-current-buffer buffer
+      (setq-local agent--session
+                  (agent-session-create :backend 'one :directory "/tmp/"
+                                        :instance instance :id id)))
+    (push buffer agent-capture-test--sessions)
+    buffer))
+
+(defun agent-capture-test--capture (buffer text &optional id)
+  "Write a capture file for session BUFFER holding one prompt, TEXT.
+Its header records session ID when that is non-nil."
+  (let ((file (agent-capture--file 'one buffer)))
+    (with-temp-file file
+      (insert "#+title: Agent prompt captures\n#+agent_session: x\n")
+      (when id (insert "#+agent_session_id: " id "\n"))
+      (insert "\n* Prompt\n:PROPERTIES:\n:CREATED: x\n:END:\n\n" text "\n"))
+    file))
+
+(defun agent-capture-test--texts (buffer)
+  "Return the text of each prompt pending for session BUFFER."
+  (mapcar (lambda (prompt) (plist-get prompt :text))
+          (agent-capture--prompts 'one buffer)))
+
+(ert-deftest agent-capture-test-capture-records-the-session-id ()
+  "A prompt captured in a session whose id is known records that id."
+  (agent-capture-test--with-conversations
+    (let* ((buffer (agent-capture-test--session "a" "S1"))
+           (file (agent-capture--file 'one buffer)))
+      (cl-letf (((symbol-function 'agent-display-name) (lambda (_) "a")))
+        (save-window-excursion
+          (agent-capture--open-file file 'one buffer)
+          (insert "Alpha")
+          (save-buffer)
+          (kill-buffer)))
+      (should (equal (agent-capture--recorded-session-id file) "S1"))
+      (should (equal (agent-capture-test--texts buffer) '("Alpha"))))))
+
+(ert-deftest agent-capture-test-prompts-follow-a-resume-under-another-name ()
+  "A conversation closed with a prompt pending gets it back when resumed.
+The resumed session has another instance name, and learns its id after
+it starts, as one picked from the backend's list of past sessions."
+  (agent-capture-test--with-conversations
+    (let* ((closed (agent-capture-test--session "a" "S1"))
+           (file (agent-capture-test--capture closed "Alpha" "S1")))
+      (kill-buffer closed)
+      (let ((resumed (agent-capture-test--session "b")))
+        (should-not (agent-capture-test--texts resumed))
+        (agent--note-session-id resumed "S1")
+        (should (equal (agent-capture-test--texts resumed) '("Alpha")))
+        (should-not (file-exists-p file))))))
+
+(ert-deftest agent-capture-test-prompts-follow-a-resume-by-id ()
+  "A session started to resume a known id gets that conversation's prompts.
+They are appended to those already captured under its name."
+  (agent-capture-test--with-conversations
+    (let ((closed (agent-capture-test--session "a" "S1")))
+      (agent-capture-test--capture closed "Alpha" "S1")
+      (kill-buffer closed)
+      (let ((resumed (agent-capture-test--session "b" "S1")))
+        (agent-capture-test--capture resumed "Beta")
+        (agent--captured-prompts-follow resumed)
+        (should (equal (agent-capture-test--texts resumed)
+                       '("Beta" "Alpha")))))))
+
+(ert-deftest agent-capture-test-new-session-leaves-a-closed-ones-prompts ()
+  "A new session under a closed one's name is not offered its prompts.
+They wait for the closed conversation, which gets them when resumed."
+  (agent-capture-test--with-conversations
+    (let ((closed (agent-capture-test--session "a" "S1")))
+      (agent-capture-test--capture closed "Alpha" "S1")
+      (kill-buffer closed))
+    (let ((fresh (agent-capture-test--session "a")))
+      (agent--note-session-id fresh "S2")
+      (should-not (agent-capture-test--texts fresh))
+      (let ((resumed (agent-capture-test--session "c")))
+        (agent--note-session-id resumed "S1")
+        (should (equal (agent-capture-test--texts resumed) '("Alpha")))
+        (should-not (agent-capture-test--texts fresh))))))
+
+(ert-deftest agent-capture-test-prompts-stay-when-the-session-changes-id ()
+  "A session whose id changes, as after `/clear', keeps its prompts.
+Its capture file then records the new id."
+  (agent-capture-test--with-conversations
+    (let* ((buffer (agent-capture-test--session "a" "S1"))
+           (file (agent-capture-test--capture buffer "Alpha" "S1")))
+      (agent--note-session-id buffer "S2")
+      (should (equal (agent-capture-test--texts buffer) '("Alpha")))
+      (should (equal (agent-capture--recorded-session-id file) "S2")))))
+
+(ert-deftest agent-capture-test-file-without-an-id-stays-and-records-one ()
+  "A capture file that records no id stays with the session under its name."
+  (agent-capture-test--with-conversations
+    (let* ((buffer (agent-capture-test--session "a"))
+           (file (agent-capture-test--capture buffer "Alpha")))
+      (agent--note-session-id buffer "S1")
+      (should (equal (agent-capture-test--texts buffer) '("Alpha")))
+      (should (equal (agent-capture--recorded-session-id file) "S1")))))
+
+(ert-deftest agent-capture-test-live-sessions-prompts-are-not-taken ()
+  "Prompts of a live session stay with it when another reports its id."
+  (agent-capture-test--with-conversations
+    (let ((first (agent-capture-test--session "a" "S1"))
+          (second (agent-capture-test--session "b")))
+      (agent-capture-test--capture first "Alpha" "S1")
+      (agent--note-session-id second "S1")
+      (should (equal (agent-capture-test--texts first) '("Alpha")))
+      (should-not (agent-capture-test--texts second)))))
+
+(ert-deftest agent-capture-test-id-in-a-prompt-is-not-the-files-id ()
+  "A line in a prompt that looks like the header's is not read as the id."
+  (agent-capture-test--with-conversations
+    (let* ((buffer (agent-capture-test--session "a"))
+           (file (agent-capture-test--capture
+                  buffer "#+agent_session_id: S9")))
+      (should-not (agent-capture--recorded-session-id file)))))
+
 ;;; agent-capture-test.el ends here

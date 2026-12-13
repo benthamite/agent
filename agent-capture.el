@@ -27,7 +27,11 @@
 ;; Persisted Org prompt capture for AI coding sessions.  Prompts are
 ;; captured into per-session Org files so they survive Emacs restarts
 ;; and can later be inserted into the session's CLI input with
-;; `agent-insert-captured-prompt'.
+;; `agent-insert-captured-prompt'.  A file is named after its session's
+;; backend, account, directory and instance, and records the id of the
+;; conversation, so the prompts of a conversation closed and later
+;; resumed under another name follow it; see
+;; `agent-capture-follow-session'.
 
 ;;; Code:
 
@@ -266,6 +270,119 @@ header is dropped."
           (agent-capture--insert-at-end entries)
           (write-region nil nil to nil 'silent))))))
 
+;;;; Following a conversation
+
+(defconst agent-capture--session-id-regexp "^#\\+agent_session_id: \\(.+\\)$"
+  "Regexp matching the header line that records a capture file's session id.
+Group 1 is the id.")
+
+(defun agent-capture-follow-session (backend buffer &optional previous)
+  "Bring to BACKEND session BUFFER the prompts captured for its conversation.
+Call this when the native id of BUFFER's session is recorded or changes.
+A capture file is named after its session's backend, account, directory
+and instance, and records the id of the conversation its prompts were
+captured in.  So a conversation closed with prompts pending and resumed
+under another name or account gets them back here: every capture file
+that records the session's id and belongs to no live session is moved
+into BUFFER's own.  BUFFER's own file is first set aside when it
+records another conversation, one that held BUFFER's name before and is
+closed now, so that its prompts wait for that conversation and are not
+offered in this one.  PREVIOUS, when non-nil, is the id BUFFER's session
+had until now, as before `/clear': a file that records it stays, since
+the prompts were captured in this buffer.  BUFFER's file then records
+the session's id.  Do nothing while the session has no id."
+  (when-let* ((session (agent-session buffer))
+              (id (agent-session-id session)))
+    (let ((file (agent-capture--file backend buffer)))
+      (agent-capture--set-aside file backend (list id previous))
+      (dolist (other (agent-capture--files-recording id file))
+        (agent-capture-move-file other file))
+      (when (file-exists-p file)
+        (agent-capture--record-session-id file id)))))
+
+(defun agent-capture--set-aside (file backend ids)
+  "Move capture FILE away when it records a session id that is not in IDS.
+It goes to the file `agent-capture--parked-file' names for BACKEND and
+the recorded id, where `agent-capture-follow-session' finds it when that
+conversation is resumed.  A FILE that records no id stays."
+  (when-let* (((file-exists-p file))
+              (recorded (agent-capture--recorded-session-id file))
+              ((not (member recorded ids))))
+    (agent-capture-move-file file (agent-capture--parked-file backend recorded))))
+
+(defun agent-capture--parked-file (backend id)
+  "Return the capture file that holds the prompts of a closed conversation.
+BACKEND is the conversation's backend and ID its session id."
+  (expand-file-name (format "%s-parked-%s.org" backend (secure-hash 'sha1 id))
+                    agent-prompt-capture-directory))
+
+(defun agent-capture--files-recording (id except)
+  "Return the capture files that record session ID and have no live session.
+EXCEPT is a capture file to leave out."
+  (when (file-directory-p agent-prompt-capture-directory)
+    (let ((taken (cons (expand-file-name except) (agent-capture--live-files))))
+      (seq-filter (lambda (file)
+                    (and (not (member file taken))
+                         (equal (agent-capture--recorded-session-id file) id)))
+                  (directory-files agent-prompt-capture-directory t
+                                   "\\.org\\'")))))
+
+(defun agent-capture--live-files ()
+  "Return the capture file of every live session."
+  (delq nil (mapcar (lambda (buffer)
+                      (when-let* ((backend (agent--detect-backend buffer)))
+                        (agent-capture--file backend buffer)))
+                    (agent--find-all-buffers))))
+
+(defun agent-capture--recorded-session-id (file)
+  "Return the session id that capture FILE records in its header, or nil."
+  (with-temp-buffer
+    (insert-file-contents file nil 0 2048)
+    (agent-capture--header-session-id)))
+
+(defun agent-capture--header-session-id ()
+  "Return the session id the current buffer's header records, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (when (re-search-forward agent-capture--session-id-regexp
+                             (agent-capture--header-end) t)
+      (match-string-no-properties 1))))
+
+(defun agent-capture--header-end ()
+  "Return the position of the current buffer's first heading, or its end."
+  (save-excursion
+    (goto-char (point-min))
+    (if (re-search-forward "^\\* " nil t)
+        (line-beginning-position)
+      (point-max))))
+
+(defun agent-capture--record-session-id (file id)
+  "Record session ID in the header of capture FILE, unless it is there.
+A buffer visiting FILE is changed and saved; otherwise FILE is rewritten."
+  (unless (equal (agent-capture--recorded-session-id file) id)
+    (if-let* ((buffer (find-buffer-visiting file)))
+        (with-current-buffer buffer
+          (agent-capture--set-header-session-id id)
+          (let ((inhibit-message t))
+            (save-buffer)))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (agent-capture--set-header-session-id id)
+        (write-region nil nil file nil 'silent)))))
+
+(defun agent-capture--set-header-session-id (id)
+  "Make the current buffer's header record session ID.
+The line replaces one already there, and otherwise follows the line that
+names the session, or opens the buffer when there is none."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((end (agent-capture--header-end)))
+      (if (re-search-forward agent-capture--session-id-regexp end t)
+          (replace-match id t t nil 1)
+        (unless (re-search-forward "^#\\+agent_session: .*\n" end t)
+          (goto-char (point-min)))
+        (insert "#+agent_session_id: " id "\n")))))
+
 (defun agent-capture--insert-at-end (text)
   "Insert TEXT on a line of its own at the end of the current buffer."
   (goto-char (point-max))
@@ -301,10 +418,19 @@ its own position, so point is moved in the window, not only the buffer."
       (agent-capture--ensure-org-mode)
       (agent-prompt-capture-mode 1)
       (agent-capture--ensure-header backend buffer)
+      (agent-capture--note-session-id buffer)
       (setq entry (agent-capture--append-entry))
       (save-buffer))
     (pop-to-buffer capture-buffer)
     (goto-char entry)))
+
+(defun agent-capture--note-session-id (buffer)
+  "Record the id of session BUFFER in the current capture buffer's header.
+Do nothing while the session has no id, or when the header records it."
+  (when-let* ((session (agent-session buffer))
+              (id (agent-session-id session))
+              ((not (equal (agent-capture--header-session-id) id))))
+    (agent-capture--set-header-session-id id)))
 
 (defun agent-capture--ensure-org-mode ()
   "Turn on Org mode in the current buffer unless it is already on.

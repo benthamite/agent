@@ -512,10 +512,11 @@ Return the new session buffer."
         (agent-account-sync backend account))
       (let ((agent-account--starting (and account (cons backend account))))
         (agent--watch-start-dialog
-         (agent--mark-named
-          (apply (agent-backend-start-session (agent-backend backend))
-                 session options)
-          typed)
+         (agent--captured-prompts-follow
+          (agent--mark-named
+           (apply (agent-backend-start-session (agent-backend backend))
+                  session options)
+           typed))
          initial-prompt)))))
 
 (defun agent--check-start-directory (directory)
@@ -957,12 +958,28 @@ variables."
              (not (string-empty-p id)))
     (when-let* ((session (agent-session buffer)))
       (unless (equal (agent-session-id session) id)
-        (setf (agent-session-id session) id)
-        (with-current-buffer buffer
-          (setq agent--session-published-status nil
-                agent--session-published-status-stale nil))
-        (agent--schedule-session-registry-save)
-        (run-hook-with-args 'agent-session-id-functions buffer)))))
+        (let ((previous (agent-session-id session)))
+          (setf (agent-session-id session) id)
+          (with-current-buffer buffer
+            (setq agent--session-published-status nil
+                  agent--session-published-status-stale nil))
+          (agent--schedule-session-registry-save)
+          (agent--captured-prompts-follow buffer previous)
+          (run-hook-with-args 'agent-session-id-functions buffer))))))
+
+(defun agent--captured-prompts-follow (buffer &optional previous)
+  "Bring to session BUFFER the prompts captured for its conversation.
+PREVIOUS is the id the session had until now, or nil; see
+`agent-capture-follow-session'.  Do nothing when `agent-capture' is not
+installed.  An error is reported and not signaled, since this runs as a
+session starts or reports its id, which it must not stop.  Return
+BUFFER."
+  (when (and (bufferp buffer) (buffer-live-p buffer)
+             (require 'agent-capture nil t))
+    (when-let* ((backend (agent--detect-backend buffer)))
+      (with-demoted-errors "agent: captured prompts could not follow their session: %S"
+        (agent-capture-follow-session backend buffer previous))))
+  buffer)
 
 (defun agent-session-buffers ()
   "Return all live AI session buffers across registered backends."
@@ -1276,6 +1293,8 @@ indefinite snooze arms no timer.")
                   (backend buffer))
 (declare-function agent-capture--file "agent-capture" (backend buffer))
 (declare-function agent-capture-move-file "agent-capture" (from to))
+(declare-function agent-capture-follow-session "agent-capture"
+                  (backend buffer &optional previous))
 (declare-function consult--read "consult" (table &rest options))
 
 ;;;; Theme sync

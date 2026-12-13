@@ -45,6 +45,16 @@ unless a test binds this.")
             (lambda (&rest _) agent-test-helper-check-directories)
             '((name . agent-test-helper-check-directories)))
 
+(defvar agent-prompt-capture-directory
+  (file-name-as-directory (make-temp-file "agent-test-prompts" t))
+  "Where the tests keep captured prompts, unless one binds its own.
+Set before `agent-capture' loads, so that no test reads or moves the
+user's own capture files: a session that reports its id looks through
+this directory.")
+
+(add-hook 'kill-emacs-hook
+          (lambda () (delete-directory agent-prompt-capture-directory t)))
+
 (defmacro agent-test-helper-with-messages (messages &rest body)
   "Evaluate BODY with MESSAGES bound to the text `message' is given.
 MESSAGES is a string holding each message BODY has issued so far, one to
