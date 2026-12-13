@@ -46,12 +46,14 @@
 
 (defun agent-remote-test--http (method path &optional body headers host)
   "Send an HTTP METHOD request for PATH with BODY and extra HEADERS.
-HOST overrides the Host header, which defaults to the server's own."
+HOST overrides the Host header, which defaults to the server's own.
+The request asks the server to close the connection after answering."
   (let ((bytes (encode-coding-string (or body "") 'utf-8-unix)))
     (agent-remote-test--request
      (concat (format "%s %s HTTP/1.1\r\n" method path)
              (format "Host: %s\r\n"
                      (or host (process-get agent-remote--server :authority)))
+             "Connection: close\r\n"
              (mapconcat (lambda (h) (concat h "\r\n")) headers "")
              (format "Content-Length: %d\r\n\r\n" (length bytes))
              bytes))))
@@ -101,6 +103,111 @@ HOST overrides the Host header, which defaults to the server's own."
                                    (length bytes))
                            bytes))))
     (should (equal (plist-get request :body) "{\"text\":\"¿sí?\"}"))))
+
+;;;; Connection reuse
+
+(defun agent-remote-test--get (path)
+  "Return the text of an HTTP/1.1 GET request for PATH on the test server."
+  (format "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n"
+          path (process-get agent-remote--server :authority)))
+
+(defmacro agent-remote-test--with-client (client response &rest body)
+  "Run BODY with CLIENT connected to the test server.
+RESPONSE is bound to a function returning the text received so far."
+  (declare (indent 2))
+  (let ((received (make-symbol "received")))
+    `(let* ((,received "")
+            (,client (make-network-process
+                      :name "agent-remote-test-client" :host "127.0.0.1"
+                      :service (process-contact agent-remote--server :service)
+                      :coding 'binary
+                      :filter (lambda (_proc data)
+                                (setq ,received (concat ,received data)))))
+            (,response (lambda () ,received)))
+       (unwind-protect (progn ,@body)
+         (delete-process ,client)))))
+
+(defun agent-remote-test--await (predicate)
+  "Wait until PREDICATE returns non-nil, or signal after five seconds."
+  (with-timeout (5 (error "Timed out waiting on the test server"))
+    (while (not (funcall predicate))
+      (accept-process-output nil 0.05))))
+
+(defun agent-remote-test--count (text)
+  "Return how many responses TEXT holds."
+  (let ((count 0) (start 0))
+    (while (string-match "HTTP/1\\.1 [0-9]+" text start)
+      (setq count (1+ count) start (match-end 0)))
+    count))
+
+(ert-deftest agent-remote-test-parse-length-and-keep-alive ()
+  "A parsed request says how long it is and whether its connection stays."
+  (let* ((first "GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
+         (request (agent-remote--parse-request (concat first "GET /b"))))
+    (should (= (plist-get request :length) (length first)))
+    (should (plist-get request :keep-alive)))
+  (should-not (plist-get (agent-remote--parse-request
+                          "GET / HTTP/1.1\r\nConnection: Close\r\n\r\n")
+                         :keep-alive))
+  (should-not (plist-get (agent-remote--parse-request "GET / HTTP/1.0\r\n\r\n")
+                         :keep-alive))
+  (should (plist-get (agent-remote--parse-request
+                      "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+                     :keep-alive)))
+
+(ert-deftest agent-remote-test-connection-serves-several-requests ()
+  "A connection stays open and answers each request sent on it."
+  (agent-remote-test--with-server
+    (agent-remote-test--with-client client response
+      (process-send-string client (agent-remote-test--get "/api/icons"))
+      (agent-remote-test--await
+       (lambda () (= (agent-remote-test--count (funcall response)) 1)))
+      (should (string-match-p "Connection: keep-alive" (funcall response)))
+      (should (process-live-p client))
+      (process-send-string client (agent-remote-test--get "/api/icons"))
+      (agent-remote-test--await
+       (lambda () (= (agent-remote-test--count (funcall response)) 2)))
+      (should (process-live-p client)))))
+
+(ert-deftest agent-remote-test-connection-serves-requests-sent-together ()
+  "Two requests sent in one write are both answered, in order."
+  (agent-remote-test--with-server
+    (agent-remote-test--with-client client response
+      (process-send-string
+       client (concat (agent-remote-test--get "/api/icons")
+                      (agent-remote-test--get "/no-such-path")))
+      (agent-remote-test--await
+       (lambda () (= (agent-remote-test--count (funcall response)) 2)))
+      (should (string-match-p "\\`HTTP/1\\.1 200 " (funcall response)))
+      (should (string-match-p "HTTP/1\\.1 405 " (funcall response))))))
+
+(ert-deftest agent-remote-test-connection-close-is-honoured ()
+  "A request asking for the connection to be closed gets it closed."
+  (agent-remote-test--with-server
+    (let ((response (agent-remote-test--http "GET" "/api/icons")))
+      (should (string-match-p "Connection: close" response)))))
+
+(ert-deftest agent-remote-test-idle-connection-is-closed ()
+  "A connection with no request for the idle timeout is closed."
+  (agent-remote-test--with-server
+    (let ((agent-remote--idle-timeout 0.2))
+      (agent-remote-test--with-client client response
+        (process-send-string client (agent-remote-test--get "/api/icons"))
+        (agent-remote-test--await
+         (lambda () (= (agent-remote-test--count (funcall response)) 1)))
+        (agent-remote-test--await
+         (lambda () (not (process-live-p client))))))))
+
+(ert-deftest agent-remote-test-stop-closes-open-connections ()
+  "Stopping the server closes the connections it kept open."
+  (agent-remote-test--with-server
+    (agent-remote-test--with-client client response
+      (process-send-string client (agent-remote-test--get "/api/icons"))
+      (agent-remote-test--await
+       (lambda () (= (agent-remote-test--count (funcall response)) 1)))
+      (agent-remote--stop)
+      (agent-remote-test--await
+       (lambda () (not (process-live-p client)))))))
 
 ;;;; Host lookup
 
@@ -1318,7 +1425,8 @@ Keys are (DOMAIN . KEY) pairs; the variable `settings' holds them."
               (process-send-string
                client
                (format (concat "GET /api/notifications?epoch=e1&after=0&wait=1"
-                               " HTTP/1.1\r\nHost: %s\r\n\r\n")
+                               " HTTP/1.1\r\nHost: %s\r\n"
+                               "Connection: close\r\n\r\n")
                        (process-get agent-remote--server :authority)))
               (accept-process-output nil 0.3)
               (should (equal response ""))
