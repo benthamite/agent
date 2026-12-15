@@ -484,7 +484,8 @@ This is the entry point for starting sessions from Lisp.  Nothing here
 prompts for an account.  The one question left is the instance name of a
 second session in a directory, asked by `agent--read-instance-name' when
 SESSION names none, where an empty answer takes a free \"new-N\" name;
-with `agent-inhibit-prompts' bound, that name is taken without asking.
+with `agent-inhibit-prompts' bound, or when the session will be named
+from its summary, that name is taken without asking.
 Return the new session buffer."
   (when (and (agent-session-id session) (not resume-id))
     (user-error "Session id `%s' would start a fresh session; pass :resume-id to resume it"
@@ -612,11 +613,11 @@ Return non-nil when the user typed a name rather than taking the
     (and name (not (equal name offered)))))
 
 (defun agent--mark-named (buffer named)
-  "Record on session BUFFER that the user chose its name, when NAMED.
-Return BUFFER."
+  "Record on session BUFFER that its name was chosen for it, when NAMED.
+NAMED is a value of the variable `agent--named'.  Return BUFFER."
   (when named
     (with-current-buffer buffer
-      (setq agent--named t))
+      (setq agent--named named))
     (agent--refresh-display-names))
   buffer)
 
@@ -626,10 +627,12 @@ Return nil, the default instance, without asking when DIRECTORY is not
 a string or no BACKEND session runs there.  Otherwise offer the first
 free \"new-N\" name, which an empty answer takes, so a session can
 start without the user thinking of a name.  With `agent-inhibit-prompts'
-non-nil, return that name without asking."
+non-nil, or when the session will be named from its summary, return that
+name without asking."
   (when-let* (((stringp directory))
               (default (agent--free-instance-name backend directory "new")))
-    (let ((name (if agent-inhibit-prompts
+    (let ((name (if (or agent-inhibit-prompts
+                        (agent--names-from-summary-p))
                     default
                   (string-trim
                    (read-string
@@ -638,6 +641,39 @@ non-nil, return that name without asking."
                     nil nil default)))))
       (agent--check-instance-name
        backend directory (if (string-empty-p name) default name)))))
+
+(defcustom agent-name-sessions-from-summary t
+  "Whether a session is named after what it is about, without asking.
+When non-nil, starting a second session in a directory no longer asks
+for a name: the session takes the first free \"new-N\" name, and is
+renamed once `agent-session-name-functions' can tell what it is about.
+The first session in a directory, and a resumed or branched one, is
+renamed in the same way.  A session is renamed once for each
+conversation.  One whose name was chosen for it, by you, by the task it
+was started for or by the Lisp code that started it, keeps that name.
+
+While `agent-session-name-functions' is empty nothing can name a
+session, so the name is asked for as if this option were nil.  The
+`agent-log' package adds a function there."
+  :type 'boolean
+  :group 'agent)
+
+(defcustom agent-session-name-functions nil
+  "Abnormal hook supplying a name for a live session buffer.
+Each function is called with the session buffer and returns a short name
+for what the session is about, such as \"parser-unicode-fix\", or nil
+while it has none.  The first non-nil answer is the one used.  See
+`agent-name-sessions-from-summary'.
+
+`agent-name-sessions' runs this hook.  An integration that adds a
+function here calls that function when it has new names to give."
+  :type 'hook
+  :group 'agent)
+
+(defun agent--names-from-summary-p ()
+  "Return non-nil when sessions get their names from their summaries.
+See `agent-name-sessions-from-summary'."
+  (and agent-name-sessions-from-summary agent-session-name-functions))
 
 (defun agent--check-instance-name (backend directory name &optional buffer)
   "Return NAME if it can name a BACKEND session in DIRECTORY.
@@ -1666,7 +1702,12 @@ at `agent--read-instance-name', and when it starts under the name of the
 task it was started for; see `agent--start-named-session'.  The display
 name then shows the
 instance even when no other session shares the directory.  A restart,
-a resume from the registry and a handoff carry it over.")
+a resume from the registry and a handoff carry it over.
+
+The value is t for a name that stays.  For one `agent-name-sessions'
+gave, it is the id of the conversation the name describes, so a session
+that goes on to another conversation, as after a handoff, is named
+again.")
 (put 'agent--named 'permanent-local t)
 
 (defun agent-session-buffer-for-name (name)
@@ -5776,13 +5817,20 @@ the renamed buffer.  Captured prompts follow the session."
      name buffer)
     (when (equal name (agent-session-instance session))
       (user-error "%s is already named %s" (agent-display-name buffer) name))
+    (agent--set-session-name buffer name t)))
+
+(defun agent--set-session-name (buffer name named)
+  "Give session BUFFER the instance name NAME, which must be free.
+NAMED is the value the variable `agent--named' takes in BUFFER."
+  (let ((session (agent-session buffer)))
     (with-current-buffer buffer
-      (unless agent--launch-name
-        (setq agent--launch-name (buffer-name)))
-      (agent--change-session-identity
-       buffer (agent-session-account session) name)
-      (setq agent--named t)
-      (rename-buffer (agent-session-buffer-name session)))
+      (unless (equal name (agent-session-instance session))
+        (unless agent--launch-name
+          (setq agent--launch-name (buffer-name)))
+        (agent--change-session-identity
+         buffer (agent-session-account session) name)
+        (rename-buffer (agent-session-buffer-name session)))
+      (setq agent--named named))
     (agent--refresh-display-names)
     (agent--schedule-session-registry-save)))
 
@@ -5791,6 +5839,62 @@ the renamed buffer.  Captured prompts follow the session."
   (string-trim
    (read-string (format "Rename %s to: " (agent-display-name buffer))
                 (agent-session-instance (agent-session buffer)))))
+
+(defun agent-name-sessions ()
+  "Name each live session that awaits a name after what it is about.
+The names come from `agent-session-name-functions', and nothing is done
+unless `agent-name-sessions-from-summary' is non-nil.  Being run when
+new summaries arrive, this never signals for one session, so the others
+are still named."
+  (when (agent--names-from-summary-p)
+    (dolist (buffer (agent-session-buffers))
+      (with-demoted-errors "agent: a session could not be named: %S"
+        (when (agent--awaits-name-p buffer)
+          (when-let* ((name (run-hook-with-args-until-success
+                             'agent-session-name-functions buffer)))
+            (agent--name-session buffer name)))))))
+
+(defconst agent--placeholder-instance-regexp
+  (rx bos
+      (or "new" "default" (seq (or "resume" "branch") "-" (>= 6 hex)))
+      (* "-" (+ digit))
+      eos)
+  "Regexp matching the instance names a session gets when nobody names it.
+Those are \"new-N\", \"default-N\" for a restored session whose name
+was taken, and \"resume-ID\" and \"branch-ID\" for a resumed and a
+branched one.")
+
+(defun agent--awaits-name-p (buffer)
+  "Return non-nil when session BUFFER may be named from its summary.
+That takes a known conversation id, and a name that is a placeholder or
+was given by `agent-name-sessions' for another conversation."
+  (when-let* ((session (agent-session buffer))
+              (id (agent-session-id session)))
+    (let ((named (buffer-local-value 'agent--named buffer))
+          (instance (agent-session-instance session)))
+      (cond ((stringp named) (not (equal named id)))
+            (named nil)
+            (t (or (null instance)
+                   (string-match-p agent--placeholder-instance-regexp
+                                   instance)))))))
+
+(defun agent--name-session (buffer name)
+  "Name session BUFFER NAME, or NAME-N when another session holds NAME.
+Record that the name describes BUFFER's present conversation."
+  (let* ((session (agent-session buffer))
+         (backend (agent-session-backend session))
+         (directory (agent-session-directory session))
+         (holder (cdr (assoc name (agent--instance-holders backend directory))))
+         (free (if (or (null holder) (eq holder buffer))
+                   name
+                 (agent--free-instance-name backend directory name))))
+    (agent--set-session-name
+     buffer
+     (agent--check-instance-name backend directory free buffer)
+     (agent-session-id session))
+    (let ((inhibit-message t))
+      (message "agent: a session is now named %s"
+               (agent-display-name buffer)))))
 
 (defun agent-restart-with-account (buffer selection)
   "Restart session BUFFER under the account or pool SELECTION.
@@ -6047,7 +6151,7 @@ session gets back the state recorded in the entry's `:state', as
 `:snoozed' is non-nil when BUFFER is snoozed, and `:snooze-until' is the
 `float-time' at which a timed snooze ends.  `:wake-ups' is non-nil when
 BUFFER accepts wake-ups, `:key' is its switcher key, and `:named' is
-non-nil when the user chose its instance name.  A resumed session gets
+its value of the variable `agent--named'.  A resumed session gets
 this state back from `agent--restore-session-user-states'."
   (let ((remaining (agent--snooze-remaining buffer)))
     (list :snoozed (agent-session-snoozed-p buffer)
@@ -6088,8 +6192,8 @@ STATE has the form `agent--session-user-state' returns."
       (agent--set-snoozed buffer t (and until (- until (float-time))))))
   (with-current-buffer buffer
     (setq agent--accepts-wake-ups (and (plist-get state :wake-ups) t))
-    (when (plist-get state :named)
-      (setq agent--named t))
+    (when-let* ((named (plist-get state :named)))
+      (setq agent--named named))
     (force-mode-line-update)))
 
 (defun agent--free-entry-instance (entry)

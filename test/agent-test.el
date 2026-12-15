@@ -2743,13 +2743,127 @@ reopen of a session in a deleted folder did on 19 Nov 2026."
        (should-not (agent--read-typed-instance-name session))
        (should (equal (agent-session-instance session) "new-1"))))))
 
+(ert-deftest agent-test-session-named-from-summary-is-not-asked-a-name ()
+  "A second session takes new-N unasked when summaries will name it.
+With nothing to name it later, or the option off, it is asked."
+  (agent-test--with-two-backends
+   (let ((agent-inhibit-prompts nil)
+         (asked 0))
+     (cl-letf (((symbol-function 'agent--instance-holders)
+                (lambda (_backend _directory)
+                  (list (cons "default" (current-buffer)))))
+               ((symbol-function 'read-string)
+                (lambda (&rest _) (cl-incf asked) "typed")))
+       (pcase-dolist (`(,option ,functions ,instance)
+                      '((t (ignore) "new-1")
+                        (t nil "typed")
+                        (nil (ignore) "typed")))
+         (let ((agent-name-sessions-from-summary option)
+               (agent-session-name-functions functions))
+           (should (equal (agent--read-instance-name 'one "/tmp/")
+                          instance))))
+       (should (= asked 2))))))
+
+(defmacro agent-test--with-nameable-sessions (specs &rest body)
+  "Run BODY with a session buffer of backend `one' for each of SPECS.
+Each of SPECS is (VARIABLE INSTANCE ID), INSTANCE and ID being evaluated:
+VARIABLE is bound to a session buffer in ~/repo/ with that instance name
+and conversation id.  `names' is bound to a hash table from buffer to the
+name `agent-session-name-functions' gives it."
+  (declare (indent 1) (debug t))
+  `(let* ((agent-backends nil)
+          (agent-prompt-capture-directory (make-temp-file "agent-prompts" t))
+          (agent-name-sessions-from-summary t)
+          (names (make-hash-table :test #'eq))
+          (agent-session-name-functions
+           (list (lambda (buffer) (gethash buffer names))))
+          ,@(mapcar (lambda (spec)
+                      `(,(car spec) (generate-new-buffer " *agent-nameable*")))
+                    specs)
+          (buffers (list ,@(mapcar #'car specs))))
+     (unwind-protect
+         (progn
+           ,@(mapcar
+              (lambda (spec)
+                `(with-current-buffer ,(car spec)
+                   (setq-local agent--session
+                               (agent-session-create
+                                :backend 'one :directory "~/repo/"
+                                :instance ,(nth 1 spec) :id ,(nth 2 spec)))
+                   (rename-buffer (agent-session-buffer-name agent--session))))
+              specs)
+           (apply #'agent-register-backend
+                  'one
+                  (agent-test--backend
+                   :buffer-p (lambda (candidate) (memq candidate buffers))
+                   :find-all-buffers (lambda () buffers)))
+           ,@body)
+       (mapc #'kill-buffer buffers)
+       (delete-directory agent-prompt-capture-directory t))))
+
+(defun agent-test--instance (buffer)
+  "Return the instance name of session BUFFER."
+  (agent-session-instance (agent-session buffer)))
+
+(ert-deftest agent-test-name-sessions-names-a-session-once-per-conversation ()
+  "A session is named from its summary once, and again in a new conversation."
+  (agent-test--with-nameable-sessions ((first nil "id-1") (second "new-1" "id-2"))
+    (agent-name-sessions)
+    (should-not (agent-test--instance first))
+    (puthash first "parser-fix" names)
+    (puthash second "parser-fix" names)
+    (agent-name-sessions)
+    (should (equal (buffer-name first) "*one:~/repo/:parser-fix*"))
+    (should (equal (agent-display-name first) "repo:parser-fix"))
+    (should (eq (agent-session-buffer-for-name "*one:~/repo/*") first))
+    (should (equal (agent-test--instance second) "parser-fix-1"))
+    (should (equal (plist-get (agent--session-user-state first) :named) "id-1"))
+    (puthash first "another-name" names)
+    (agent-name-sessions)
+    (should (equal (agent-test--instance first) "parser-fix"))
+    (setf (agent-session-id (agent-session first)) "id-3")
+    (agent-name-sessions)
+    (should (equal (agent-test--instance first) "another-name"))
+    (should (equal (buffer-local-value 'agent--named first) "id-3"))))
+
+(ert-deftest agent-test-name-sessions-leaves-chosen-names-alone ()
+  "Only a session nobody named, whose conversation is known, is named."
+  (agent-test--with-nameable-sessions
+      ((typed "new-2" "id-1") (given "fix-the-build" "id-2")
+       (unknown "new-3" nil) (resumed "resume-1a2b3c4d" "id-4")
+       (branched "branch-142233" "id-5") (restored "default-1" "id-6"))
+    (with-current-buffer typed (setq agent--named t))
+    (dolist (buffer buffers)
+      (puthash buffer (format "name-%s" (agent-test--instance buffer)) names))
+    (let ((agent-name-sessions-from-summary nil))
+      (agent-name-sessions))
+    (should (equal (agent-test--instance resumed) "resume-1a2b3c4d"))
+    (agent-name-sessions)
+    (should (equal (mapcar #'agent-test--instance buffers)
+                   '("new-2" "fix-the-build" "new-3" "name-resume-1a2b3c4d"
+                     "name-branch-142233" "name-default-1")))))
+
+(ert-deftest agent-test-name-sessions-survives-a-name-that-cannot-be-given ()
+  "A name that cannot name a session is reported and the rest are named."
+  (agent-test--with-nameable-sessions ((bad "new-1" "id-1") (good "new-2" "id-2"))
+    (puthash bad "not/a:name" names)
+    (puthash good "parser-fix" names)
+    (let ((debug-on-error nil)
+          (inhibit-message t))
+      (agent-name-sessions))
+    (should (equal (agent-test--instance bad) "new-1"))
+    (should (equal (agent-test--instance good) "parser-fix"))))
+
 (ert-deftest agent-test-named-flag-survives-a-resume ()
   "A renamed session's resumed buffer still shows its instance name."
   (with-temp-buffer
     (let ((agent--session-keys (make-hash-table :test #'eq)))
       (agent--restore-session-user-states
        (list (cons (current-buffer) (list :named t))))
-      (should agent--named))))
+      (should (eq agent--named t))
+      (agent--restore-session-user-states
+       (list (cons (current-buffer) (list :named "id-1"))))
+      (should (equal agent--named "id-1")))))
 
 (ert-deftest agent-test-first-session-in-a-directory-is-not-asked-a-name ()
   "Only a second session in a directory is asked for a name."
