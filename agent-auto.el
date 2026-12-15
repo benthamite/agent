@@ -66,6 +66,7 @@
 (require 'agent)
 (require 'agent-todo)
 (require 'agent-decision)
+(require 'agent-util)
 
 ;;;; Customization
 
@@ -1664,7 +1665,7 @@ and its directory when that is not the task's own."
     (org-entry-put nil agent-auto-backend-property
                    (symbol-name (agent-session-backend session)))
     (if (and directory
-             (not (and own (file-equal-p directory own))))
+             (not (and own (agent-util-same-file-p directory own))))
         (org-entry-put nil agent-auto-directory-property
                        (abbreviate-file-name directory))
       (org-entry-delete nil agent-auto-directory-property))))
@@ -4749,7 +4750,7 @@ Return non-nil when there is one in the current buffer."
 (defun agent-auto--same-file-p (file other)
   "Return non-nil when FILE and OTHER name the same file."
   (or (equal file other)
-      (and file other (file-equal-p file other))))
+      (and file other (agent-util-same-file-p file other))))
 
 (defun agent-auto--goto-property (property value)
   "Move to the heading of the task whose PROPERTY is VALUE.

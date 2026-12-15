@@ -32,6 +32,16 @@
 (require 'seq)
 (require 'subr-x)
 
+(defun agent-util-same-file-p (file other)
+  "Return non-nil when FILE and OTHER are one existing file or directory.
+Symbolic links are followed.  Use this instead of `file-equal-p', which
+also compares the times the file was last read: when those change between
+its two looks at the file, it reports the file as different from itself."
+  (when-let* ((attributes (file-attributes (file-truename file)))
+              (other-attributes (file-attributes (file-truename other))))
+    (equal (file-attribute-file-identifier attributes)
+           (file-attribute-file-identifier other-attributes))))
+
 (defconst agent-util--first-line-chunk-size 65536
   "Bytes read at a time when fetching a file's first line.
 A first line longer than one chunk costs another read rather than

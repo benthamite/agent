@@ -48,6 +48,7 @@
 (require 'subr-x)
 (require 'transient)
 (require 'agent-usage)
+(require 'agent-util)
 
 (defvar agent-backends)
 (declare-function agent-backend "agent" (name))
@@ -734,7 +735,7 @@ configuration."
 (defun agent-account--ensure-shared-symlinks (backend home)
   "Ensure shared config symlinks exist in BACKEND's account HOME."
   (when-let* ((canonical (agent-account--canonical-home backend)))
-    (unless (file-equal-p canonical home)
+    (unless (agent-util-same-file-p canonical home)
       (dolist (item (agent-account--backend-value
                      backend #'agent-backend-shared-config-items))
         (agent-account--ensure-shared-symlink

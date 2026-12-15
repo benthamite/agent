@@ -33,6 +33,7 @@
 (require 'agent-account)
 (require 'agent-usage)
 (require 'agent-claude-cli)
+(require 'agent-util)
 (require 'consult)
 (require 'filenotify)
 (require 'subr-x)
@@ -595,7 +596,7 @@ change, since running sessions reload the file when it changes."
   (let* ((canonical-file (expand-file-name "settings.json" canonical))
          (shared (or (agent-claude-cli-read-claude-json canonical-file)
                      (error "Cannot read %s" canonical-file)))
-         (homes (seq-remove (lambda (home) (file-equal-p home canonical))
+         (homes (seq-remove (lambda (home) (agent-util-same-file-p home canonical))
                             homes))
          (local (or (agent-claude--harvest-settings
                      shared (agent-claude--settings-by-age homes))

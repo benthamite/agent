@@ -10,6 +10,7 @@
 (require 'agent-test-helper
          (expand-file-name "agent-test-helper"
                            (file-name-directory (or load-file-name buffer-file-name))))
+(require 'cl-lib)
 (require 'agent-util)
 
 (defmacro agent-util-test--with-file (contents &rest body)
@@ -55,6 +56,43 @@ chunk separately would corrupt it."
     (should-not (agent-util-read-first-line file)))
   (agent-util-test--with-file "\nsecond\n"
     (should-not (agent-util-read-first-line file))))
+
+;;;; Same file
+
+(defvar native-comp-enable-subr-trampolines)
+
+(ert-deftest agent-util-test-same-file-ignores-access-time ()
+  "Recognize a file whose access time changes between the two looks."
+  (agent-util-test--with-file "x"
+    (let ((native-comp-enable-subr-trampolines nil)
+          (original (symbol-function 'file-attributes))
+          (clock 0))
+      (cl-letf (((symbol-function 'file-attributes)
+                 (lambda (&rest args)
+                   (let ((attributes (apply original args)))
+                     (setcar (nthcdr 4 attributes) (cl-incf clock))
+                     attributes))))
+        (should-not (file-equal-p file file))
+        (should (agent-util-same-file-p file file))))))
+
+(ert-deftest agent-util-test-same-file-tells-files-apart ()
+  "Follow links, and tell apart different and missing files."
+  (let* ((dir (make-temp-file "agent-util-test" t))
+         (file (expand-file-name "file" dir))
+         (copy (expand-file-name "copy" dir))
+         (link (expand-file-name "link" dir))
+         (missing (expand-file-name "missing" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert "x"))
+          (copy-file file copy t t)
+          (make-symbolic-link file link)
+          (should (agent-util-same-file-p file link))
+          (should (agent-util-same-file-p dir (file-name-as-directory dir)))
+          (should-not (agent-util-same-file-p file copy))
+          (should-not (agent-util-same-file-p file missing))
+          (should-not (agent-util-same-file-p missing missing)))
+      (delete-directory dir t))))
 
 (provide 'agent-util-test)
 ;;; agent-util-test.el ends here

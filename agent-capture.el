@@ -36,6 +36,7 @@
 ;;; Code:
 
 (require 'agent)
+(require 'agent-util)
 
 ;;;; Customization
 
@@ -177,7 +178,7 @@ which reverting or re-running the major mode would turn off."
   "Return the live session buffer whose prompt capture file is FILE."
   (or (seq-find (lambda (buffer)
                   (when-let* ((backend (agent--detect-backend buffer)))
-                    (file-equal-p (agent-capture--file backend buffer) file)))
+                    (agent-util-same-file-p (agent-capture--file backend buffer) file)))
                 (agent--find-all-buffers))
       (user-error "The session of this capture file is not open")))
 
@@ -228,7 +229,7 @@ the prompts were appended to an existing TO."
     (when (and from-buffer (buffer-modified-p from-buffer))
       (with-current-buffer from-buffer (save-buffer)))
     (when (and (file-exists-p from)
-               (not (file-equal-p from to)))
+               (not (agent-util-same-file-p from to)))
       (if (file-exists-p to)
           (agent-capture--merge-file from-buffer from to)
         (make-directory (file-name-directory to) t)

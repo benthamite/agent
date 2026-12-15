@@ -268,7 +268,7 @@ untrusted."
 Seed a missing config from CANONICAL once.  Materialize an existing
 symlink with its current contents, preserving regular local configs.
 Leave the canonical home itself unchanged."
-  (unless (file-equal-p home canonical)
+  (unless (agent-util-same-file-p home canonical)
     (let ((config (expand-file-name "config.toml" home)))
       (when (or (file-symlink-p config) (not (file-exists-p config)))
         (let ((source (if (file-symlink-p config)
@@ -301,7 +301,7 @@ Match complete path prefixes only, leaving other account homes intact."
   "Keep HOME plugins within HOME's trusted filesystem boundary.
 Copy missing plugins from CANONICAL once, or materialize an existing
 symlink.  Preserve existing directories and the canonical home itself."
-  (unless (file-equal-p home canonical)
+  (unless (agent-util-same-file-p home canonical)
     (let* ((target (expand-file-name "plugins" home))
            (link (file-symlink-p target))
            (source (if link target (expand-file-name "plugins" canonical))))
@@ -349,7 +349,7 @@ the current contents of a changed hook.  Return non-nil when CONFIG
 changed.  When TARGET-CONFIG is non-nil, write there instead of CONFIG."
   (unless (and (file-exists-p source-hooks)
                (file-exists-p target-hooks)
-               (file-equal-p source-hooks target-hooks))
+               (agent-util-same-file-p source-hooks target-hooks))
     (error "Codex account hooks do not share the canonical hooks.json"))
   (let ((blocks (agent-codex--hook-state-blocks config source-hooks)))
     (unless blocks

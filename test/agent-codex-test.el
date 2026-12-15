@@ -12,6 +12,7 @@
 (require 'agent-account)
 (require 'agent-codex)
 (require 'agent-capture)
+(require 'agent-util)
 (require 'wid-edit)
 
 ;;;; Account selection
@@ -147,7 +148,7 @@
           (agent-account-sync 'codex "work")
           (agent-account-sync 'codex "other")
           (should-not (file-symlink-p config))
-          (should-not (file-equal-p config canonical-config))
+          (should-not (agent-util-same-file-p config canonical-config))
           (should (equal home (agent-codex--toml-get
                                config "CODEX_HOME" "mcp_servers.node_repl.env")))
           (should (equal plugin (agent-codex--toml-get

@@ -16,6 +16,7 @@
 (require 'org-agenda)
 (require 'agent-auto)
 (require 'agent-org-linear)
+(require 'agent-util)
 
 (defvar agent-prompt-capture-directory)
 
@@ -2646,9 +2647,9 @@ The account is still the one the task's own directory gets."
                                  agent-auto-test--buffers))
                (worktree (agent-session-directory (agent-session buffer)))
                (kill-buffer-query-functions nil))
-          (should-not (file-equal-p worktree repo))
+          (should-not (agent-util-same-file-p worktree repo))
           (agent--note-session-id buffer "sid-00002")
-          (should (file-equal-p (agent-auto-test--property
+          (should (agent-util-same-file-p (agent-auto-test--property
                                  file "Two" "AGENT_DIRECTORY")
                                 worktree))
           (should-not (agent-auto-test--property file "One" "AGENT_DIRECTORY"))
@@ -3522,7 +3523,7 @@ session when acted on, and gets the handover.  Nothing is sent."
         (should (equal (agent-auto-test--property plain "Plain one"
                                                   "AGENT_SESSION")
                        "sid-1"))
-        (should (file-equal-p (agent-auto-test--property plain "Plain one"
+        (should (agent-util-same-file-p (agent-auto-test--property plain "Plain one"
                                                          "AGENT_DIRECTORY")
                               root))
         (should (string-match-p ":AGENT_SESSION: +sid-1"
