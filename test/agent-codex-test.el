@@ -12,6 +12,7 @@
 (require 'agent-account)
 (require 'agent-codex)
 (require 'agent-capture)
+(require 'wid-edit)
 
 ;;;; Account selection
 
@@ -2330,5 +2331,20 @@ session that never restarts would otherwise keep every one of them."
                    (lambda (action) (setq called (list action (current-buffer))))))
           (agent-codex--interrupt buffer)))
       (should (equal called (list :escape buffer))))))
+
+;;;; Accounts option
+
+(ert-deftest agent-codex-test-accounts-type-accepts-documented-entries ()
+  "Accept bare and plist account entries, and reject malformed ones."
+  (let ((type (widget-convert (get 'agent-codex-accounts 'custom-type))))
+    (dolist (value '(nil
+                     (("work" . "~/work"))
+                     (("work" :home "~/work"))
+                     (("a" . "~/a") ("b" :home "~/b" :pool "p"))
+                     (("a" :home "~/a" :pool "p" :chrome-profile "Work"))))
+      (should (widget-apply type :match value)))
+    (dolist (value '("~/work" (("work" . 1)) ((work . "~/work"))
+                     (("work" :home 1)) (("work" :home "~/work" :pool 1))))
+      (should-not (widget-apply type :match value)))))
 
 ;;; agent-codex-test.el ends here

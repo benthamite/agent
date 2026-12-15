@@ -63,6 +63,17 @@
 
 ;;;; Variables
 
+(defconst agent-account-list-type
+  '(alist :key-type (string :tag "Account")
+          :value-type
+          (choice (directory :tag "Home")
+                  (plist :tag "Properties"
+                         :value-type string
+                         :options ((:home directory) (:pool string)))))
+  "Customization type of a backend's accounts option.
+Each entry is (NAME . HOME) or (NAME :home HOME :pool POOL ...); see
+`agent-account-property'.")
+
 (defvar agent-inhibit-prompts nil
   "Non-nil means session start paths never ask a question in the minibuffer.
 Bind it around calls from Lisp that nobody is watching, such as

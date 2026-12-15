@@ -12,6 +12,7 @@
 (require 'agent-account)
 (require 'agent-claude)
 (require 'agent-capture)
+(require 'wid-edit)
 
 ;;;; Isolation
 
@@ -3778,5 +3779,20 @@ BINDINGS is (ROOT CANONICAL HOME...); each is bound to a directory."
       (agent-claude--reconcile-settings canonical (list personal))
       (should (equal (file-attribute-inode-number (file-attributes file))
                      before)))))
+
+;;;; Accounts option
+
+(ert-deftest agent-claude-test-accounts-type-accepts-documented-entries ()
+  "Accept bare and plist account entries, and reject malformed ones."
+  (let ((type (widget-convert (get 'agent-claude-accounts 'custom-type))))
+    (dolist (value '(nil
+                     (("work" . "~/work"))
+                     (("work" :home "~/work"))
+                     (("a" . "~/a") ("b" :home "~/b" :pool "p"))
+                     (("a" :home "~/a" :pool "p" :chrome-profile "Work"))))
+      (should (widget-apply type :match value)))
+    (dolist (value '("~/work" (("work" . 1)) ((work . "~/work"))
+                     (("work" :home 1)) (("work" :home "~/work" :pool 1))))
+      (should-not (widget-apply type :match value)))))
 
 ;;; agent-claude-test.el ends here

@@ -75,7 +75,8 @@ These directories are not loaded by ordinary Claude Code sessions."
 
 (defcustom agent-claude-accounts nil
   "Alist of account names to `CLAUDE_CONFIG_DIR' paths.
-Each entry is (NAME . CONFIG-DIR).  When non-nil,
+Each entry is (NAME . CONFIG-DIR), or (NAME :home CONFIG-DIR :pool POOL)
+to let the accounts of a pool stand in for each other.  When non-nil,
 `agent-claude-start-or-switch' uses the persisted account
 selection and sets `CLAUDE_CONFIG_DIR' accordingly so each account
 maintains its own OAuth credentials.
@@ -86,7 +87,7 @@ The selection persists in `agent-claude-account-file'.
 Example:
   \\='((\"personal\" . \"~/.claude-personal\")
     (\"work\"     . \"~/.claude-work\"))"
-  :type '(alist :key-type string :value-type directory)
+  :type agent-account-list-type
   :group 'agent-claude)
 
 (defcustom agent-claude-account-file

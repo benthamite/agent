@@ -48,7 +48,8 @@
 
 (defcustom agent-codex-accounts nil
   "Alist of account names to Codex home directories.
-Each entry is (NAME . CODEX-HOME).  When non-nil,
+Each entry is (NAME . CODEX-HOME), or (NAME :home CODEX-HOME :pool POOL)
+to let the accounts of a pool stand in for each other.  When non-nil,
 `agent-codex-start-or-switch' uses the persisted account
 selection and sets `CODEX_HOME' accordingly so each account
 maintains its own credentials, configuration, and installed plugins
@@ -60,7 +61,7 @@ The selection persists in `agent-codex-account-file'.
 Example:
   \\='((\"personal\" . \"~/.codex-personal\")
     (\"work\"     . \"~/.codex-work\"))"
-  :type '(alist :key-type string :value-type directory)
+  :type agent-account-list-type
   :group 'agent-codex)
 
 (defcustom agent-codex-account-file
