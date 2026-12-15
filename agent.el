@@ -6981,7 +6981,7 @@ the section's commands have nothing to work with."
   "Toggle `agent-name-sessions-from-summary'."
   :class 'agent--boolean-variable
   :variable 'agent-name-sessions-from-summary
-  :description "name from summary")
+  :description "name session from summary")
 
 (transient-define-infix agent--infix-protect-buffers ()
   "Toggle `agent-protect-buffers'."
