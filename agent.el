@@ -6934,9 +6934,10 @@ when it is not installed."
     ("-a" agent--infix-alert-on-ready)
     ("-t" agent--infix-sync-theme)
     ("-z" agent--infix-hide-snoozed-sessions)
-    ;; Blank lines push Account down to the menu's last line, level with
-    ;; the Session groups column, and one more when Monitor makes Current
-    ;; session the tallest column.
+    ("-n" agent--infix-name-sessions-from-summary)
+    ;; A blank line sets Account apart, and one more keeps it on the
+    ;; menu's last lines when Monitor makes Current session as tall as
+    ;; this column.
     ""
     (:info "" :format "%d" :if agent--monitor-menu-p)
     "Account"
@@ -6975,6 +6976,12 @@ the section's commands have nothing to work with."
   :class 'agent--boolean-variable
   :variable 'agent-hide-snoozed-sessions
   :description "hide snoozed sessions")
+
+(transient-define-infix agent--infix-name-sessions-from-summary ()
+  "Toggle `agent-name-sessions-from-summary'."
+  :class 'agent--boolean-variable
+  :variable 'agent-name-sessions-from-summary
+  :description "name from summary")
 
 (transient-define-infix agent--infix-protect-buffers ()
   "Toggle `agent-protect-buffers'."

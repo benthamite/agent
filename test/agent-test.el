@@ -711,6 +711,18 @@ is white."
   (should (eq (plist-get (cdr (transient-get-suffix 'agent-menu "-z")) :command)
               'agent--infix-hide-snoozed-sessions)))
 
+(ert-deftest agent-test-menu-toggles-name-sessions-from-summary ()
+  "Bind the option that names sessions from summaries to `-n' in `agent-menu'."
+  (should (eq (plist-get (cdr (transient-get-suffix 'agent-menu "-n")) :command)
+              'agent--infix-name-sessions-from-summary))
+  (let ((agent-name-sessions-from-summary t)
+        (object (clone (get 'agent--infix-name-sessions-from-summary
+                            'transient--suffix))))
+    (transient-init-value object)
+    (cl-letf (((symbol-function 'transient--show) #'ignore))
+      (transient-infix-set object (transient-infix-read object)))
+    (should-not agent-name-sessions-from-summary)))
+
 (ert-deftest agent-test-snoozed-session-wears-the-snoozed-face ()
   "Render a snoozed session in `agent-snoozed' over its faded state color."
   (agent-test--with-two-sessions
