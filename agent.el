@@ -6928,13 +6928,15 @@ when it is not installed."
     ("p i" "insert prompt" agent-insert-captured-prompt)
     ("p a" "insert all" agent-insert-all-captured-prompts)]
    ["Options"
+    ;; The account, then the options in the order a session meets them:
+    ;; its name, its place in the list, its end, and what surrounds it.
     ("-c" agent--infix-account)
+    ("-n" agent--infix-name-sessions-from-summary)
+    ("-z" agent--infix-hide-snoozed-sessions)
     ("-p" agent--infix-protect-buffers)
     ("-w" agent--infix-warn-kill-with-branches)
     ("-a" agent--infix-alert-on-ready)
     ("-t" agent--infix-sync-theme)
-    ("-z" agent--infix-hide-snoozed-sessions)
-    ("-n" agent--infix-name-sessions-from-summary)
     ;; A blank line sets Account apart, and one more keeps it on the
     ;; menu's last lines when Monitor makes Current session as tall as
     ;; this column.
