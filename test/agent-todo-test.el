@@ -568,7 +568,7 @@ A session started for a thing that is no TODO is left unmarked."
             (org-mode)
             (search-backward "Fix")
             (funcall command)
-            (should agent--named))))
+            (should (eq agent--named 'task)))))
       (agent-todo-test--with-sessions sessions
         (with-temp-buffer
           (agent--act-on-context extractor nil)

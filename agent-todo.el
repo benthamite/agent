@@ -145,11 +145,12 @@ that has none, whatever the next heading holds."
 With prefix argument EXISTING send it to a running session instead of
 starting one in a project chosen from the TODO's text, or in the
 directory `agent-todo-directory-property' names for the TODO.  A session
-started for the TODO is named after its heading.  A TODO
-that already records a session has that session shown or resumed
-instead, and a double prefix argument starts a new one all the same; see
-`agent-recorded-session-functions'.  A TODO that is done or cancelled
-is refused."
+started for the TODO is named after its heading, until its summary gives
+it a name; see `agent-name-sessions-from-summary'.  A TODO that already
+records a session has that session shown or resumed instead, and a
+double prefix argument starts a new one all the same; see
+`agent-recorded-session-functions'.  A TODO that is done or cancelled is
+refused."
   (interactive "P")
   (agent--act-on-context #'agent-todo-context existing))
 

@@ -649,8 +649,9 @@ for a name: the session takes the first free \"new-N\" name, and is
 renamed once `agent-session-name-functions' can tell what it is about.
 The first session in a directory, and a resumed or branched one, is
 renamed in the same way.  A session is renamed once for each
-conversation.  One whose name was chosen for it, by you, by the task it
-was started for or by the Lisp code that started it, keeps that name.
+conversation.  One started for a task has the task's name until then.
+One whose name was chosen for it, by you or by the Lisp code that
+started it, keeps that name.
 
 While `agent-session-name-functions' is empty nothing can name a
 session, so the name is asked for as if this option were nil.  The
@@ -1637,14 +1638,15 @@ SELECTION is an account or pool name; a pool is routed to a member."
   "Start SESSION under the instance name NAME and return its buffer.
 NAME becomes NAME-N when a live session of SESSION's backend in its
 directory holds NAME, so nothing is asked.  The session is marked as
-named, see `agent--named', so its display name always shows the
-instance.  OPTIONS are those of `agent-start-session'.  This is how a
-session started for a task takes the task's name."
+named for its task, see `agent--named', so its display name always shows
+the instance, and `agent-name-sessions' renames it once its summary
+gives it a name.  OPTIONS are those of `agent-start-session'.  This is
+how a session started for a task takes the task's name."
   (setf (agent-session-instance session)
         (agent--unique-instance-name (agent-session-backend session)
                                      (agent-session-directory session)
                                      name))
-  (agent--mark-named (apply #'agent-start-session session options) t))
+  (agent--mark-named (apply #'agent-start-session session options) 'task))
 
 (defun agent--unique-instance-name (backend directory name)
   "Return NAME, or NAME-N, as an instance name free in DIRECTORY.
@@ -1704,10 +1706,11 @@ name then shows the
 instance even when no other session shares the directory.  A restart,
 a resume from the registry and a handoff carry it over.
 
-The value is t for a name that stays.  For one `agent-name-sessions'
-gave, it is the id of the conversation the name describes, so a session
-that goes on to another conversation, as after a handoff, is named
-again.")
+The value is t for a name that stays, and `task' for the name of a task,
+which stays until `agent-name-sessions' has a better one.  For a name
+that function gave, it is the id of the conversation the name describes,
+so a session that goes on to another conversation, as after a handoff,
+is named again.")
 (put 'agent--named 'permanent-local t)
 
 (defun agent-session-buffer-for-name (name)
@@ -5866,13 +5869,15 @@ branched one.")
 
 (defun agent--awaits-name-p (buffer)
   "Return non-nil when session BUFFER may be named from its summary.
-That takes a known conversation id, and a name that is a placeholder or
-was given by `agent-name-sessions' for another conversation."
+That takes a known conversation id, and a name that is a placeholder, is
+that of the task BUFFER was started for, or was given by
+`agent-name-sessions' for another conversation."
   (when-let* ((session (agent-session buffer))
               (id (agent-session-id session)))
     (let ((named (buffer-local-value 'agent--named buffer))
           (instance (agent-session-instance session)))
       (cond ((stringp named) (not (equal named id)))
+            ((eq named 'task) t)
             (named nil)
             (t (or (null instance)
                    (string-match-p agent--placeholder-instance-regexp

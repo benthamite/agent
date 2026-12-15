@@ -2274,7 +2274,8 @@ without a name shows its project alone."
               (setq buffers (delq second buffers))
               (agent--refresh-display-names)
               (should (equal (agent-display-name first) "repo:fix-it"))
-              (should (plist-get (agent--session-user-state first) :named)))))
+              (should (eq (plist-get (agent--session-user-state first) :named)
+                          'task)))))
       (mapc #'kill-buffer (seq-filter #'buffer-live-p buffers)))))
 
 (ert-deftest agent-test-restart-without-identity-does-not-kill ()
@@ -2854,6 +2855,27 @@ name `agent-session-name-functions' gives it."
     (should (equal (mapcar #'agent-test--instance buffers)
                    '("new-2" "fix-the-build" "new-3" "name-resume-1a2b3c4d"
                      "name-branch-142233" "name-default-1")))))
+
+(ert-deftest agent-test-name-sessions-renames-a-session-started-for-a-task ()
+  "A session has its task's name only until its summary gives it one."
+  (agent-test--with-nameable-sessions
+      ((early "fix-the-build" nil) (task "fix-the-docs" "id-2"))
+    (dolist (buffer buffers)
+      (agent--mark-named buffer 'task))
+    (agent-name-sessions)
+    (should (equal (agent-display-name task) "repo:fix-the-docs"))
+    (puthash early "build-fix" names)
+    (puthash task "docs-fix" names)
+    (let ((agent-name-sessions-from-summary nil))
+      (agent-name-sessions))
+    (should (equal (agent-test--instance task) "fix-the-docs"))
+    (agent-name-sessions)
+    (should (equal (agent-test--instance early) "fix-the-build"))
+    (should (equal (agent-display-name task) "repo:docs-fix"))
+    (should (equal (buffer-local-value 'agent--named task) "id-2"))
+    (setf (agent-session-id (agent-session early)) "id-1")
+    (agent-name-sessions)
+    (should (equal (agent-display-name early) "repo:build-fix"))))
 
 (ert-deftest agent-test-name-sessions-survives-a-name-that-cannot-be-given ()
   "A name that cannot name a session is reported and the rest are named."
