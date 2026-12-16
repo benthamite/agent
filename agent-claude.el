@@ -315,24 +315,23 @@ and is not taken for CMD."
 
 (defun agent-claude--prompt-pending-p (cmd buffer &optional draft)
   "Return non-nil when BUFFER's Claude prompt still shows CMD unsubmitted.
-The prompt line starts with `❯' followed by a space that eat renders as
-a no-break space.  DRAFT, when non-nil, is text that was set aside to
-submit CMD: a prompt that holds it again has submitted CMD, even when
-CMD is part of it."
-  (when (and (buffer-live-p buffer)
-             (not (and draft
-                       (equal draft
-                              (plist-get (agent-claude--input-state buffer)
-                                         :input)))))
-    (with-current-buffer buffer
-      (save-excursion
-        (goto-char (point-max))
-        (let ((needle (substring cmd 0 (min 40 (length cmd)))))
-          (and (re-search-backward "^[❯>][  ]"
-                                   (max (point-min) (- (point-max) 4000)) t)
-               (string-match-p (regexp-quote needle)
-                               (buffer-substring-no-properties
-                                (point) (min (point-max) (+ (point) 600))))))))))
+The prompt must hold CMD and nothing else: Claude Code puts a stashed
+draft back in the prompt once CMD is submitted, and the draft may
+contain CMD.  Line breaks are ignored, since the terminal wraps CMD, and
+a long stretch of CMD counts as CMD, since the prompt may not show all
+of it.  DRAFT, when non-nil, is text that was set aside to submit CMD: a
+prompt that holds it again has submitted CMD, even when they are equal."
+  (when-let* (((buffer-live-p buffer))
+              (input (plist-get (agent-claude--input-state buffer) :input))
+              ((not (equal input draft))))
+    (let ((shown (agent-claude--without-space input))
+          (sent (agent-claude--without-space cmd)))
+      (or (equal shown sent)
+          (and (>= (length shown) 40) (string-search shown sent) t)))))
+
+(defun agent-claude--without-space (text)
+  "Return TEXT without its white space, no-break spaces included."
+  (replace-regexp-in-string "[[:space:]\u00a0]+" "" text))
 
 (defun agent-claude--retry-submit (buffer cmd remaining &optional draft)
   "Send Return to BUFFER again while CMD sits unsubmitted, REMAINING times.
@@ -2030,9 +2029,6 @@ Nil when BUFFER is not a Claude session.  Otherwise the plist that
 (defconst agent-claude--stash-wait 2
   "Seconds to wait for Claude Code to empty its input box when stashing.")
 
-(defconst agent-claude--stash-notice-lines 40
-  "Lines of a Claude session's screen searched for the notice of a stash.")
-
 (defvar-local agent-claude--draft-aside nil
   "Text last set aside from this session's input box, until a submit takes it.")
 
@@ -2058,10 +2054,10 @@ screen says one is there."
 
 (defun agent-claude--draft-stashed-p (buffer)
   "Return non-nil when Claude session BUFFER's screen says a draft is stashed.
-The notice stands alone and right-aligned above the input box, unlike a
-mention of it in the conversation."
-  (string-match-p "^[ \t]\\{16,\\}draft stashed[ \t]*$"
-                  (agent-screen-tail buffer agent-claude--stash-notice-lines)))
+The notice is in the line just above the input box, which is
+right-aligned and may hold other hints, separated by dots."
+  (agent-claude-cli-screen-draft-stashed-p
+   (agent-screen-tail buffer agent-claude--input-screen-lines)))
 
 (defun agent-claude--wait-for-empty-box (buffer)
   "Wait until Claude session BUFFER's input box is empty.

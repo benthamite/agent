@@ -3553,6 +3553,11 @@ typed command a hue."
         (should (stringp (agent-claude--set-draft-aside buffer)))
         (should-not sent)
         (agent-claude-test--show-screen
+         "          ctrl+y to paste deleted text · draft stashed"
+         'rule "❯\u00a0another" 'rule "  m")
+        (should (stringp (agent-claude--set-draft-aside buffer)))
+        (should-not sent)
+        (agent-claude-test--show-screen
          "⏺ The screen said draft stashed" 'rule "❯\u00a0another" 'rule "  m")
         (should (eq (agent-claude--set-draft-aside buffer) t))
         (agent-claude--take-draft-aside buffer)
@@ -3570,10 +3575,25 @@ typed command a hue."
     (setq-local agent--backend 'claude-code)
     (let ((buffer (current-buffer)))
       (agent-claude-test--show-screen 'rule "❯\u00a0ok, half a thought" 'rule "  m")
-      (should (agent-claude--prompt-pending-p "ok" buffer))
+      (should-not (agent-claude--prompt-pending-p "ok" buffer))
       (should-not (agent-claude--prompt-pending-p "ok" buffer "ok, half a thought"))
       (agent-claude-test--show-screen 'rule "❯\u00a0ok" 'rule "  m")
-      (should (agent-claude--prompt-pending-p "ok" buffer "ok, half a thought")))))
+      (should (agent-claude--prompt-pending-p "ok" buffer "ok, half a thought"))
+      (should-not (agent-claude--prompt-pending-p "ok" buffer "ok")))))
+
+(ert-deftest agent-claude-test-prompt-pending-in-a-wrapped-prompt ()
+  "A long text left in the prompt is recognized across the terminal's wraps."
+  (with-temp-buffer
+    (setq-local agent--backend 'claude-code)
+    (let ((text "please write the tests for the parser and then update the manual"))
+      (agent-claude-test--show-screen
+       'rule "❯\u00a0please write the tests for the parser"
+       "  and then update the manual" 'rule "  m")
+      (should (agent-claude--prompt-pending-p text (current-buffer)))
+      (should (agent-claude--prompt-pending-p (concat text " as well")
+                                              (current-buffer)))
+      (agent-claude-test--show-screen 'rule "❯" 'rule "  m")
+      (should-not (agent-claude--prompt-pending-p text (current-buffer))))))
 
 (ert-deftest agent-claude-test-input-state-reads-the-screen ()
   "A Claude session's input box is read from its screen.

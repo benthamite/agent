@@ -750,6 +750,16 @@ LINES is the screen as a vector and PANEL the result of
           :input (agent-claude-cli--screen-input
                   (append (seq-subseq lines (1+ box) (car rules)) nil)))))
 
+(defun agent-claude-cli-screen-draft-stashed-p (screen)
+  "Return non-nil when a Claude Code SCREEN says that a draft is stashed.
+The notice stands in the line just above the input box, right-aligned,
+alone or among other hints: \"medium · /effort · draft stashed\"."
+  (let* ((lines (vconcat (split-string screen "\n")))
+         (box (cadr (agent-claude-cli--screen-rules lines))))
+    (and box (> box 0)
+         (string-match-p "\\` \\{3,\\}\\(?:.* · \\)?draft stashed\\(?: \\|\\'\\)"
+                         (aref lines (1- box))))))
+
 (defun agent-claude-cli--screen-input (lines)
   "Return the text of input box LINES, those between its rules, or nil.
 The first line opens with the prompt mark and the rest are indented by
