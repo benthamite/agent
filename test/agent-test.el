@@ -7819,8 +7819,8 @@ held back.  The session's own reasons come first."
 `agent-submit-when-unlocked' names may call it.  A new sender calls that
 function instead, or is added here with the reason it need not."
   (should (equal (agent-test--agent-submit-callers)
-                 '(("agent-remote.el" "agent-remote--send")
-                   ("agent.el" "agent-deliver" "agent-submit-when-unlocked"
+                 '(("agent.el" "agent-deliver" "agent-reply"
+                    "agent-submit-when-unlocked"
                     "agent--anger-lock-send" "agent--exit-session")))))
 
 (defun agent-test--agent-submit-callers ()

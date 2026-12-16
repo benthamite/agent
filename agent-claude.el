@@ -303,18 +303,27 @@ text."
   "Insert CMD into BUFFER's Claude Code prompt and submit it atomically.
 Re-send Return up to `agent-claude-submit-retries' times while CMD
 remains visible in the prompt, since Claude Code occasionally absorbs
-the first Return into the inserted text."
+the first Return into the inserted text.  A draft that
+`agent-claude--set-draft-aside' set aside is back in the prompt by then,
+and is not taken for CMD."
   (when-let* ((claude-buffer (agent-claude-send-command cmd buffer)))
     (agent-claude-send-return claude-buffer)
     (run-at-time 0.7 nil #'agent-claude--retry-submit
-                 claude-buffer cmd agent-claude-submit-retries)
+                 claude-buffer cmd agent-claude-submit-retries
+                 (agent-claude--take-draft-aside claude-buffer))
     claude-buffer))
 
-(defun agent-claude--prompt-pending-p (cmd buffer)
+(defun agent-claude--prompt-pending-p (cmd buffer &optional draft)
   "Return non-nil when BUFFER's Claude prompt still shows CMD unsubmitted.
 The prompt line starts with `❯' followed by a space that eat renders as
-a no-break space."
-  (when (buffer-live-p buffer)
+a no-break space.  DRAFT, when non-nil, is text that was set aside to
+submit CMD: a prompt that holds it again has submitted CMD, even when
+CMD is part of it."
+  (when (and (buffer-live-p buffer)
+             (not (and draft
+                       (equal draft
+                              (plist-get (agent-claude--input-state buffer)
+                                         :input)))))
     (with-current-buffer buffer
       (save-excursion
         (goto-char (point-max))
@@ -325,13 +334,15 @@ a no-break space."
                                (buffer-substring-no-properties
                                 (point) (min (point-max) (+ (point) 600))))))))))
 
-(defun agent-claude--retry-submit (buffer cmd remaining)
-  "Send Return to BUFFER again while CMD sits unsubmitted, REMAINING times."
-  (when (and (> remaining 0) (agent-claude--prompt-pending-p cmd buffer))
+(defun agent-claude--retry-submit (buffer cmd remaining &optional draft)
+  "Send Return to BUFFER again while CMD sits unsubmitted, REMAINING times.
+DRAFT is as in `agent-claude--prompt-pending-p'."
+  (when (and (> remaining 0)
+             (agent-claude--prompt-pending-p cmd buffer draft))
     (with-current-buffer buffer
       (claude-code--term-send-string claude-code-terminal-backend (kbd "RET")))
     (run-at-time 0.7 nil #'agent-claude--retry-submit
-                 buffer cmd (1- remaining))))
+                 buffer cmd (1- remaining) draft)))
 
 (defun agent-claude--target-buffer (buffer)
   "Return the Claude Code target BUFFER, current buffer, or prompted buffer."
@@ -2015,6 +2026,65 @@ Nil when BUFFER is not a Claude session.  Otherwise the plist that
             :dialog (plist-get state :dialog)))))
 
 (add-hook 'agent-session-input-state-functions #'agent-claude--input-state)
+
+(defconst agent-claude--stash-wait 2
+  "Seconds to wait for Claude Code to empty its input box when stashing.")
+
+(defconst agent-claude--stash-notice-lines 40
+  "Lines of a Claude session's screen searched for the notice of a stash.")
+
+(defvar-local agent-claude--draft-aside nil
+  "Text last set aside from this session's input box, until a submit takes it.")
+
+(defun agent-claude--set-draft-aside (buffer)
+  "Stash the text in Claude session BUFFER's input box.
+Return nil when BUFFER is not a Claude session, t once the box is empty,
+or why it could not be emptied.  Claude Code's stash key, C-s, keeps the
+draft whole, pasted text and images included, and Claude Code puts it
+back in the box as soon as the next prompt is submitted.  The stash
+holds one draft, and a second would replace it, so refuse while the
+screen says one is there."
+  (when (eq (agent--detect-backend buffer) 'claude-code)
+    (if (agent-claude--draft-stashed-p buffer)
+        "input box holds unsent text, and another draft is already stashed"
+      (let ((draft (plist-get (agent-claude--input-state buffer) :input)))
+        (with-current-buffer buffer
+          (claude-code--term-send-string claude-code-terminal-backend "\C-s"))
+        (if (not (agent-claude--wait-for-empty-box buffer))
+            "the unsent text in the input box could not be set aside"
+          (with-current-buffer buffer
+            (setq agent-claude--draft-aside draft))
+          t)))))
+
+(defun agent-claude--draft-stashed-p (buffer)
+  "Return non-nil when Claude session BUFFER's screen says a draft is stashed.
+The notice stands alone and right-aligned above the input box, unlike a
+mention of it in the conversation."
+  (string-match-p "^[ \t]\\{16,\\}draft stashed[ \t]*$"
+                  (agent-screen-tail buffer agent-claude--stash-notice-lines)))
+
+(defun agent-claude--wait-for-empty-box (buffer)
+  "Wait until Claude session BUFFER's input box is empty.
+Return non-nil when it is within `agent-claude--stash-wait' seconds."
+  (let ((deadline (+ (float-time) agent-claude--stash-wait))
+        empty)
+    (while (and (not (setq empty (agent-claude--box-empty-p buffer)))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    empty))
+
+(defun agent-claude--box-empty-p (buffer)
+  "Return non-nil when Claude session BUFFER shows an input box with no text."
+  (let ((state (agent-claude--input-state buffer)))
+    (and (plist-get state :box) (not (plist-get state :input)))))
+
+(defun agent-claude--take-draft-aside (buffer)
+  "Return the text set aside from BUFFER's input box, and forget it."
+  (with-current-buffer buffer
+    (prog1 agent-claude--draft-aside
+      (setq agent-claude--draft-aside nil))))
+
+(add-hook 'agent-session-draft-aside-functions #'agent-claude--set-draft-aside)
 
 (defun agent-claude--session-history (buffer bytes &optional before after)
   "Return past conversation of Claude session BUFFER, or nil if it has none.

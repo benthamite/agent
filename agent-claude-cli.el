@@ -755,7 +755,7 @@ LINES is the screen as a vector and PANEL the result of
 The first line opens with the prompt mark and the rest are indented by
 two columns, which are left out, as is trailing space.  So is text with
 the `agent-faint' property: an empty box shows a placeholder or a
-suggested prompt faint, and Return would not submit it."
+suggested prompt faint or gray, and Return would not submit it."
   (agent-claude-cli--non-empty-string
    (string-trim-right
     (string-join

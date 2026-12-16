@@ -868,22 +868,20 @@ unredacted."
 
 (defun agent-remote--send (request)
   "Submit the text in REQUEST's JSON body to the session it names.
-Refuse, as every sender does, when `agent-send-refusal' finds the text
-could go astray: a dialog would take it as keystrokes, so its first
-characters would answer or dismiss the dialog, and text left unsent in
-the input box would be joined to it.  Refuse too while the anger lock
-is active, with the reason `agent-anger-lock-refusal' gives: the
-session's hook would block the text, and the page would show as sent a
-reply that was lost.  The page keeps the text of a refused reply."
+Refuse when `agent-reply' finds the text could go astray: a dialog would
+take it as keystrokes, so its first characters would answer or dismiss
+the dialog, and while the anger lock is active the session's hook would
+block the text, and the page would show as sent a reply that was lost.
+Text left unsent in the session's input box does not stop a reply: it is
+set aside, and is back in the box afterwards.  The page keeps the text
+of a refused reply."
   (let* ((args (agent-remote--json-body request))
          (buffer (agent-remote--session-buffer (alist-get 'id args)))
          (text (alist-get 'text args)))
     (unless (and (stringp text) (not (string-blank-p text)))
       (user-error "Nothing to send"))
-    (when-let* ((refusal (or (agent-send-refusal buffer)
-                             (agent-anger-lock-refusal))))
+    (when-let* ((refusal (agent-reply text buffer)))
       (user-error "Not sent: %s" refusal))
-    (agent-submit text buffer)
     (list :ok t)))
 
 (defun agent-remote--attach (request)

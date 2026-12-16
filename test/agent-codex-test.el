@@ -2273,6 +2273,21 @@ session that never restarts would otherwise keep every one of them."
         (should (equal (agent-send-refusal (current-buffer))
                        "the input box is not showing"))))))
 
+(ert-deftest agent-codex-test-set-draft-aside ()
+  "An app-server composer keeps its draft, unless it has attachments."
+  (with-temp-buffer
+    (setq-local agent--backend 'codex)
+    (setq-local codex-terminal-backend 'app-server)
+    (setq-local codex--app-server-pending-images nil)
+    (setq-local codex--app-server-pending-mentions nil)
+    (should (eq (agent-codex--set-draft-aside (current-buffer)) t))
+    (setq-local codex--app-server-pending-images '("/tmp/a.png"))
+    (should (stringp (agent-codex--set-draft-aside (current-buffer))))
+    (setq-local codex-terminal-backend 'eat)
+    (should (stringp (agent-codex--set-draft-aside (current-buffer))))
+    (setq-local agent--backend 'claude-code)
+    (should-not (agent-codex--set-draft-aside (current-buffer)))))
+
 (ert-deftest agent-codex-test-input-state-in-a-terminal ()
   "A Codex terminal session's box is taken to show, with its prompt as input."
   (with-temp-buffer

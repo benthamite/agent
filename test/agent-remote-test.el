@@ -728,13 +728,52 @@ answer or dismiss it, and only the rest would reach the prompt."
                                                (agent-remote-test--json response))))
             (should-not submitted)))))))
 
-(ert-deftest agent-remote-test-send-refuses-over-unsent-text ()
-  "Text is not sent to a session whose input box holds unsent text.
+(ert-deftest agent-remote-test-send-sets-unsent-text-aside ()
+  "A reply goes past text left unsent in the box, set aside beforehand."
+  (agent-remote-test--with-session buffer
+    (let* ((agent-session-input-state-functions
+            (list (agent-remote-test--input-state
+                   (list :box t :input "half a thought"))))
+           calls
+           (agent-session-draft-aside-functions
+            (list (lambda (buf) (push (list 'aside buf) calls) t))))
+      (cl-letf (((symbol-function 'agent-submit)
+                 (lambda (text buf) (push (list text buf) calls))))
+        (should (equal (agent-remote--send
+                        (list :body (json-serialize
+                                     (list :id (buffer-name buffer)
+                                           :text "hi"))))
+                       '(:ok t)))
+        (should (equal (nreverse calls)
+                       (list (list 'aside buffer) (list "hi" buffer))))))))
+
+(ert-deftest agent-remote-test-send-keeps-a-draft-while-the-lock-is-active ()
+  "A draft is not set aside for a reply that the anger lock stops."
+  (agent-remote-test--with-session buffer
+    (let* ((agent-session-input-state-functions
+            (list (agent-remote-test--input-state
+                   (list :box t :input "half a thought"))))
+           aside
+           (agent-session-draft-aside-functions
+            (list (lambda (_) (setq aside t)))))
+      (cl-letf (((symbol-function 'agent-anger-lock-refusal)
+                 (lambda () "locked"))
+                ((symbol-function 'agent-submit) #'ignore))
+        (should-error (agent-remote--send
+                       (list :body (json-serialize
+                                    (list :id (buffer-name buffer)
+                                          :text "hi"))))
+                      :type 'user-error)
+        (should-not aside)))))
+
+(ert-deftest agent-remote-test-send-refuses-over-a-draft-it-cannot-set-aside ()
+  "A reply is not sent over unsent text that no backend can set aside.
 It would be joined to what is already in the box."
   (agent-remote-test--with-session buffer
     (let ((agent-session-input-state-functions
            (list (agent-remote-test--input-state
                   (list :box t :input "half a thought"))))
+          (agent-session-draft-aside-functions nil)
           submitted)
       (cl-letf (((symbol-function 'agent-submit)
                  (lambda (text buf) (setq submitted (list text buf)))))

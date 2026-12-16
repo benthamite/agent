@@ -244,6 +244,24 @@ not recognized."
 
 (add-hook 'agent-session-input-state-functions #'agent-codex--input-state)
 
+(defun agent-codex--set-draft-aside (buffer)
+  "Say whether text submitted to Codex session BUFFER leaves its draft alone.
+Return nil when BUFFER is not a Codex session.  An app-server session
+submits a text without touching its composer, so there is nothing to
+move and the result is t, except that the text would take the images and
+mentions attached to the draft; the result is then the reason to refuse.
+A terminal session has no such way, and its draft stops the text."
+  (when (eq (agent--detect-backend buffer) 'codex)
+    (with-current-buffer buffer
+      (cond ((not (eq codex-terminal-backend 'app-server))
+             "input box holds unsent text")
+            ((or (bound-and-true-p codex--app-server-pending-images)
+                 (bound-and-true-p codex--app-server-pending-mentions))
+             "input box holds unsent text with attachments")
+            (t t)))))
+
+(add-hook 'agent-session-draft-aside-functions #'agent-codex--set-draft-aside)
+
 ;;;;; Account selection
 
 (defun agent-codex--account-init (account)

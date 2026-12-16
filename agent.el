@@ -922,10 +922,18 @@ Each backend adds one function, called with a session buffer, which
 returns nil for a buffer of another backend and otherwise a plist:
 `:box' is non-nil when the session's input box shows; `:input' is the
 text in the box not yet submitted, or nil, a placeholder or suggestion
-that the box shows faint being no text; and `:dialog' is non-nil when a
-dialog or picker shows in place of the box, which would take typed text
-as keystrokes.  `agent-send-refusal' asks it, and refuses a session no
-function answers for.")
+that the box shows faint or gray being no text; and `:dialog' is non-nil
+when a dialog or picker shows in place of the box, which would take
+typed text as keystrokes.  `agent-send-refusal' asks it, and refuses a
+session no function answers for.")
+
+(defvar agent-session-draft-aside-functions nil
+  "Hook setting aside the unsent text in a session buffer's input box.
+`agent-reply' runs it so that a reply does not join that text.  Each
+backend that can do so adds one function, called with a session buffer
+whose input box holds text, which returns nil for a buffer of another
+backend, t once a submitted text would go alone and leave the draft in
+the box, or else a string saying why it could not.")
 
 (defvar-local agent--session-published-status nil
   "Concise current-state description explicitly published by this agent.")
@@ -3203,9 +3211,10 @@ The current buffer must be a session buffer whose backend registers
   "Return the last LINES lines of session BUFFER's screen as text.
 Trailing blank lines, which terminal buffers pad their screens with,
 are dropped.  The text has no properties but `agent-faint', which marks
-what the terminal draws faint: a placeholder or a suggestion in an input
-box is drawn so, and is not text the session holds.  A backend's
-`:screen-state' function reads this text."
+what the terminal draws faint or gray, by `agent--faint-face-p': a
+placeholder or a suggestion in an input box is drawn so, and is not text
+the session holds.  A backend's `:screen-state' function reads this
+text."
   (with-current-buffer buffer
     (save-excursion
       (goto-char (point-max))
@@ -3224,9 +3233,22 @@ box is drawn so, and is not text the session holds.  A backend's
         text))))
 
 (defun agent--faint-face-p (face)
-  "Return non-nil when FACE, a terminal's face property, draws faint."
+  "Return non-nil when FACE, a terminal's face property, draws faint or gray.
+Claude Code draws a suggestion with the terminal's faint attribute on a
+dark theme, and since 2.1.350 at the latest in a gray of its own on a
+light one.  The shade depends on the theme, so any gray counts.  Text
+typed into an input box has the terminal's default color, or a hue."
   (and (consp face)
-       (memq 'eat-term-faint (ensure-list (plist-get face :inherit)))))
+       (or (memq 'eat-term-faint (ensure-list (plist-get face :inherit)))
+           (agent--gray-color-p (plist-get face :foreground)))))
+
+(defun agent--gray-color-p (color)
+  "Return non-nil when COLOR, a color name or hex string, is a shade of gray.
+Black and white are not.  The answer does not depend on the display."
+  (when-let* (((stringp color))
+              (values (tty-color-standard-values color)))
+    (and (apply #'= values)
+         (< 0 (car values) 65535))))
 
 ;;;; Session replies
 
@@ -3502,17 +3524,21 @@ lost.  The caller tries again later, as after any refusal."
       (agent--deliver-quiet-refusal buffer)
       (agent-anger-lock-refusal)))
 
+(defconst agent--unsent-text-refusal "input box holds unsent text"
+  "Reason `agent-send-refusal' gives when text would join a draft.")
+
 (defun agent-send-refusal (buffer)
   "Return why text sent to session BUFFER now could go astray, or nil.
-Every program that sends a message to a session asks this first: the
-phone page, `bin/agent-send' and `agent-deliver'.  The reasons are
+Every program that sends a message to a session asks this first:
+`bin/agent-send', `agent-deliver' and, for the phone page, `agent-reply',
+which unsent text does not stop.  The reasons are
 \"no live session\" when BUFFER is none; \"a dialog is open\" when a
 dialog or picker shows in place of the input box, which would take the
 text as keystrokes; \"the input box is not showing\"; \"input box holds
 unsent text\" when it holds text typed or inserted but not submitted,
 which the text sent would join; and \"the input box cannot be read\"
 when no function in `agent-session-input-state-functions' answers for
-BUFFER.  A suggestion that an empty box shows faint is not unsent text.
+BUFFER.  A suggestion that an empty box shows is not unsent text.
 Whether the session is busy is not checked: a busy session queues what
 it is sent."
   (if (not (and (buffer-live-p buffer) (agent--detect-backend buffer)))
@@ -3522,7 +3548,31 @@ it is sent."
       (cond ((null state) "the input box cannot be read")
             ((plist-get state :dialog) "a dialog is open")
             ((not (plist-get state :box)) "the input box is not showing")
-            ((plist-get state :input) "input box holds unsent text")))))
+            ((plist-get state :input) agent--unsent-text-refusal)))))
+
+(defun agent-reply (text buffer)
+  "Submit TEXT, a reply the user wrote outside Emacs, to session BUFFER.
+Return nil when TEXT was submitted, or else a short string naming why it
+was not: a reason `agent-send-refusal' or `agent-anger-lock-refusal'
+gives.  Text left unsent in the input box does not stop a reply, as it
+stops the messages of programs: the functions of
+`agent-session-draft-aside-functions' keep the two apart, and the draft
+is still in the box afterwards.  A draft that cannot be set aside safely
+does stop it."
+  (or (let ((refusal (agent-send-refusal buffer)))
+        (unless (equal refusal agent--unsent-text-refusal) refusal))
+      (agent-anger-lock-refusal)
+      (agent--set-draft-aside buffer)
+      (ignore (agent-submit text buffer))))
+
+(defun agent--set-draft-aside (buffer)
+  "Set aside the text left unsent in session BUFFER's input box, if any.
+Return nil when a submitted text would go alone, or why it would not."
+  (when (equal (agent-send-refusal buffer) agent--unsent-text-refusal)
+    (let ((result (run-hook-with-args-until-success
+                   'agent-session-draft-aside-functions buffer)))
+      (cond ((stringp result) result)
+            ((null result) agent--unsent-text-refusal)))))
 
 (defun agent-session-dialog-p (buffer)
   "Return non-nil when session BUFFER shows a dialog in place of its input box.
@@ -3617,10 +3667,10 @@ without a word: whatever asked for it was cancelled meanwhile.
 `agent-submit' itself is left to the senders that answer for the lock
 in another way.  A program outside Emacs waits for the lock itself and
 needs to know at once that its prompt went, as `bin/agent-send' does.
-`agent-deliver' and the phone page refuse while the lock is active, and
-what called them tries again.  `/exit' is a command of the CLI and not a
-prompt.  Text the user types in the terminal goes to the lock's hook,
-which judges it."
+`agent-deliver' and `agent-reply', which the phone page calls, refuse
+while the lock is active, and what called them tries again.  `/exit' is
+a command of the CLI and not a prompt.  Text the user types in the
+terminal goes to the lock's hook, which judges it."
   (if (and (null agent--anger-lock-queue)
            (<= (agent-anger-lock-remaining) 0))
       (progn (agent-submit string buffer) 'sent)

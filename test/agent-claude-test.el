@@ -3512,6 +3512,69 @@ With the UUID it is only waiting for its first status poll."
   (dolist (line lines)
     (insert (if (eq line 'rule) (make-string 40 ?─) line) "\n")))
 
+(ert-deftest agent-claude-test-input-state-ignores-a-gray-suggestion ()
+  "A suggestion drawn gray, as on a light theme, is not unsent text.
+Claude Code 2.1.350 draws it so.  Typed text has the default color, and a
+typed command a hue."
+  (with-temp-buffer
+    (setq-local agent--backend 'claude-code)
+    (cl-flet ((input (&rest face)
+                (agent-claude-test--show-screen
+                 "⏺ Done." "" 'rule
+                 (concat "❯\u00a0" (propertize "/effort" 'face face))
+                 'rule "  ⏵⏵ auto mode on")
+                (plist-get (agent-claude--input-state (current-buffer)) :input)))
+      (dolist (gray '("#585858" "#5f5f5f" "gray30"))
+        (should-not (input :foreground gray :inherit '(eat-term-font-0))))
+      (dolist (color '("#5F5FFF" "black" "white" nil))
+        (should (equal (input :foreground color :inherit '(eat-term-font-0))
+                       "/effort"))))))
+
+(ert-deftest agent-claude-test-set-draft-aside ()
+  "A draft is stashed with C-s, unless another is already in the stash."
+  (with-temp-buffer
+    (setq-local agent--backend 'claude-code)
+    (let ((agent-claude--stash-wait 0) (buffer (current-buffer)) (works t) sent)
+      (cl-letf (((symbol-function 'claude-code--term-send-string)
+                 (lambda (_ string)
+                   (push string sent)
+                   (when works
+                     (agent-claude-test--show-screen
+                      "                draft stashed" 'rule "❯" 'rule "  m")))))
+        (agent-claude-test--show-screen
+         'rule "❯\u00a0half a thought" 'rule "  m")
+        (should (eq (agent-claude--set-draft-aside buffer) t))
+        (should (equal sent '("\C-s")))
+        (should (equal (agent-claude--take-draft-aside buffer) "half a thought"))
+        (should-not (agent-claude--take-draft-aside buffer))
+        (setq sent nil)
+        (agent-claude-test--show-screen
+         "                draft stashed" 'rule "❯\u00a0another" 'rule "  m")
+        (should (stringp (agent-claude--set-draft-aside buffer)))
+        (should-not sent)
+        (agent-claude-test--show-screen
+         "⏺ The screen said draft stashed" 'rule "❯\u00a0another" 'rule "  m")
+        (should (eq (agent-claude--set-draft-aside buffer) t))
+        (agent-claude--take-draft-aside buffer)
+        (setq works nil)
+        (agent-claude-test--show-screen
+         'rule "❯\u00a0half a thought" 'rule "  m")
+        (should (stringp (agent-claude--set-draft-aside buffer)))
+        (should-not (agent-claude--take-draft-aside buffer))))
+    (setq-local agent--backend 'codex)
+    (should-not (agent-claude--set-draft-aside (current-buffer)))))
+
+(ert-deftest agent-claude-test-a-restored-draft-is-not-the-text-submitted ()
+  "Return is not sent again for a text that the draft back in the box contains."
+  (with-temp-buffer
+    (setq-local agent--backend 'claude-code)
+    (let ((buffer (current-buffer)))
+      (agent-claude-test--show-screen 'rule "❯\u00a0ok, half a thought" 'rule "  m")
+      (should (agent-claude--prompt-pending-p "ok" buffer))
+      (should-not (agent-claude--prompt-pending-p "ok" buffer "ok, half a thought"))
+      (agent-claude-test--show-screen 'rule "❯\u00a0ok" 'rule "  m")
+      (should (agent-claude--prompt-pending-p "ok" buffer "ok, half a thought")))))
+
 (ert-deftest agent-claude-test-input-state-reads-the-screen ()
   "A Claude session's input box is read from its screen.
 A suggested prompt drawn faint in an empty box is not unsent text."
