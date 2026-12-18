@@ -4232,7 +4232,7 @@ it is sent."
             ((plist-get state :input) agent--unsent-text-refusal)))))
 
 (defun agent-reply (text buffer)
-  "Submit TEXT, a reply the user wrote outside Emacs, to session BUFFER.
+  "Submit TEXT, a reply written away from its terminal, to session BUFFER.
 Return nil when TEXT was submitted, or else a short string naming why it
 was not: a reason `agent-send-refusal' or `agent-anger-lock-refusal'
 gives.  Text left unsent in the input box does not stop a reply, as it
@@ -4247,14 +4247,15 @@ does stop it."
       (ignore (agent-submit text buffer))))
 
 (defun agent-reply-as-user (text buffer)
-  "Submit TEXT to session BUFFER as a prompt the user wrote for it in Emacs.
-Return what `agent-reply' returns, which sends it: nil when TEXT was
-submitted, or else why it was not.  A submitted TEXT also counts as the
-user's own prompt, as one typed in the session's terminal does: the
-event `user-submit' follows it, which cancels a before-exit chain armed
-in BUFFER and makes a session started unattended the user's.
-`agent-reply' alone does neither, and is for a reply that reaches Emacs
-from elsewhere."
+  "Submit TEXT to session BUFFER as a prompt the user wrote for it.
+This is for a reply the user wrote away from the session's terminal: in
+Emacs, as in the dashboard, or on the phone page.  Return what
+`agent-reply' returns, which sends it: nil when TEXT was submitted, or
+else why it was not.  A submitted TEXT also counts as the user's own
+prompt, as one typed in the session's terminal does: the event
+`user-submit' follows it, which cancels a before-exit chain armed in
+BUFFER and makes a session started unattended the user's.  `agent-reply'
+alone does neither."
   (let ((refusal (agent-reply text buffer)))
     (unless refusal
       (agent-session-event buffer 'user-submit))

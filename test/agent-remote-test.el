@@ -757,6 +757,34 @@ Polls carry no history for it."
             (should (= (agent-remote-test--status response) 200))
             (should (equal submitted (list "¿sí?" buffer)))))))))
 
+(ert-deftest agent-remote-test-send-counts-as-a-typed-prompt ()
+  "A reply sent from the page counts as a prompt the user typed, once sent."
+  (agent-remote-test--with-session buffer
+    (let ((state (list :box t))
+          (agent-session-event-functions nil)
+          events)
+      (add-hook 'agent-session-event-functions
+                (lambda (buf event) (push (cons event buf) events)))
+      (let ((agent-session-input-state-functions
+             (list (lambda (_buffer) state))))
+        (cl-letf (((symbol-function 'agent-submit) #'ignore))
+          (agent-remote-test--with-server
+            (agent-remote-test--http
+             "POST" "/api/send"
+             (json-serialize (list :id (buffer-name buffer) :text "go on"))
+             '("X-Agent-Remote: 1"))
+            (should (member (cons 'user-submit buffer) events))
+            (setq events nil
+                  state (list :dialog t))
+            (should (= (agent-remote-test--status
+                        (agent-remote-test--http
+                         "POST" "/api/send"
+                         (json-serialize (list :id (buffer-name buffer)
+                                               :text "go on"))
+                         '("X-Agent-Remote: 1")))
+                       400))
+            (should-not (assq 'user-submit events))))))))
+
 (ert-deftest agent-remote-test-send-refuses-while-a-dialog-shows ()
   "Text is not sent to a session whose screen shows a dialog.
 The dialog would take the text as keystrokes: its first characters would

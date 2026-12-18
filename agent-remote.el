@@ -896,6 +896,8 @@ unredacted."
 
 (defun agent-remote--send (request)
   "Submit the text in REQUEST's JSON body to the session it names.
+The text counts as a prompt the user typed in the session, see
+`agent-reply-as-user', which a reply written in Emacs does too.
 Refuse when `agent-reply' finds the text could go astray: a dialog would
 take it as keystrokes, so its first characters would answer or dismiss
 the dialog, and while the anger lock is active the session's hook would
@@ -908,7 +910,7 @@ of a refused reply."
          (text (alist-get 'text args)))
     (unless (and (stringp text) (not (string-blank-p text)))
       (user-error "Nothing to send"))
-    (when-let* ((refusal (agent-reply text buffer)))
+    (when-let* ((refusal (agent-reply-as-user text buffer)))
       (user-error "Not sent: %s" refusal))
     (list :ok t)))
 
