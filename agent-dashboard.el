@@ -24,13 +24,18 @@
 
 ;;; Commentary:
 
-;; `agent-dashboard' lists every open session on a line of its own: its
-;; state and for how long, its name and account, and what it waits for
-;; or is doing.  The session at point is acted on from the list, without
-;; going to it: a reply is written and sent, a dialog on its screen is
-;; answered with one key, and the session is snoozed or exited.  A
-;; preview below the list shows in full what the session last wrote, so
-;; that what it asks can be read before it is answered.
+;; `agent-dashboard' lists the open sessions, each on a line of its own:
+;; its state and for how long, its project and its name, and what it
+;; waits for or is doing.  The session at point is acted on from the
+;; list, without going to it: a reply is written and sent, a dialog on
+;; its screen is answered with one key, and the session is snoozed or
+;; exited.  Sessions that are marked are replied to, snoozed or exited
+;; together.  A preview below the list shows in full what the session
+;; last wrote, so that what it asks can be read before it is answered.
+;;
+;; Snoozed sessions are left out of the list, as they are left out of
+;; the switcher, until a key shows them.  Each column is as wide as what
+;; it holds and no wider, so that what a session waits for has the room.
 ;;
 ;; The list reads what `agent.el' knows of each session and sets none of
 ;; it.  What a session waits for is, first, a dialog its backend reads
@@ -77,6 +82,11 @@ list."
 (defface agent-dashboard-dialog
   '((t :inherit warning))
   "Face for the word that marks a session whose screen shows a dialog."
+  :group 'agent-dashboard)
+
+(defface agent-dashboard-mark
+  '((t :inherit warning :weight bold))
+  "Face for the mark at the start of the line of a marked session."
   :group 'agent-dashboard)
 
 ;;;; Variables
@@ -131,6 +141,48 @@ changed state last first, and `started' the one that was started last.")
 (defvar-local agent-dashboard--order 'attention
   "The order the dashboard lists sessions in, from `agent-dashboard--orders'.")
 
+(defconst agent-dashboard--columns
+  '(("State" agent-dashboard--state-cell
+     :sort agent-dashboard--state-before-p)
+    ("For" agent-dashboard--age-cell
+     :sort agent-dashboard--age-before-p :right-align t)
+    ("" agent-dashboard--icon-cell
+     :optional t :width agent-dashboard--icon-columns)
+    ("Project" agent-dashboard--project-cell :sort t :most 24)
+    ("Session" agent-dashboard--session-cell :sort t :most 50)
+    ("Task" agent-dashboard--task-cell :optional t :sort t :most 30)
+    ("Status" agent-dashboard--status-cell))
+  "The columns of the list, in their order.
+Each is a list of the column's name, the function that returns its text
+for a row, and a plist.  `:sort' is how `tabulated-list-format' sorts by
+the column.  `:right-align' non-nil sets its text to the right.  `:most'
+is the most columns it takes, however long its text.  `:width' is the
+function that tells how many columns a text takes where `string-width'
+does not, as for an image.  `:optional' non-nil leaves the column out
+while it has no text for any session.
+
+A column is as wide as the widest text it holds, or as its name, and no
+wider; the last takes what is left of the line.  The column of icons has
+no name: it is only as wide as an icon.")
+
+(defconst agent-dashboard--mark-tag
+  (concat (propertize "*" 'face 'agent-dashboard-mark) " ")
+  "What the line of a marked session begins with.
+It fills the padding of the list, `tabulated-list-padding' wide.")
+
+(defvar-local agent-dashboard--show-snoozed nil
+  "Non-nil when this dashboard buffer lists the snoozed sessions too.
+Set from `agent-hide-snoozed-sessions' when the buffer is made, and
+switched by `agent-dashboard-toggle-snoozed-view'.")
+
+(defvar-local agent-dashboard--hidden 0
+  "How many open sessions this dashboard buffer left out when last drawn.")
+
+(defvar-local agent-dashboard--marked nil
+  "The sessions marked in this dashboard buffer, as a list of their buffers.
+See `agent-dashboard-mark'.  A session keeps its mark only while the
+list shows it.")
+
 (defvar-local agent-dashboard--drawn-rows nil
   "The rows the dashboard last drew, as `agent-dashboard--read-rows' made them.")
 
@@ -150,8 +202,8 @@ changed state last first, and `started' the one that was started last.")
   "The timer that has the preview follow point in this dashboard buffer.")
 
 (defvar-local agent-dashboard--released nil
-  "The session just dealt with from this dashboard buffer, and when.
-A cons of the session buffer and a float time, or nil.  See
+  "The sessions just dealt with from this dashboard buffer, and when.
+A cons of a list of session buffers and a float time, or nil.  See
 `agent-dashboard--release'.")
 
 (defvar-local agent-dashboard--fitted-rows nil
@@ -179,13 +231,11 @@ As `agent-dashboard--preview-content' returns it.")
 (defvar-local agent-dashboard--preview-shown nil
   "The text this preview buffer was last given.")
 
-(defvar-local agent-dashboard--reply-session nil
-  "The session buffer that the reply written in this buffer goes to.")
-
-(defvar-local agent-dashboard--reply-basis nil
-  "Where its session stood when the reply written in this buffer was begun.
-As `agent-dashboard--reply-basis' returns it.  The reply is sent only
-while the session still stands there.")
+(defvar-local agent-dashboard--reply-targets nil
+  "The sessions the reply written in this buffer goes to, and where each stood.
+An alist of each session buffer to where it stood when the reply was
+begun, as `agent-dashboard--reply-basis' returns it.  The reply is sent
+to a session only while it still stands there.")
 
 ;;;; Mode and command
 
@@ -209,8 +259,12 @@ while the session still stands there.")
 (keymap-set agent-dashboard-mode-map "y" #'agent-dashboard-answer-yes)
 (keymap-set agent-dashboard-mode-map "n" #'agent-dashboard-answer-no)
 (keymap-set agent-dashboard-mode-map "z" #'agent-dashboard-toggle-snooze)
+(keymap-set agent-dashboard-mode-map "Z" #'agent-dashboard-toggle-snoozed-view)
 (keymap-set agent-dashboard-mode-map "x" #'agent-dashboard-exit)
 (keymap-set agent-dashboard-mode-map "X" #'agent-dashboard-exit-without-skills)
+(keymap-set agent-dashboard-mode-map "m" #'agent-dashboard-mark)
+(keymap-set agent-dashboard-mode-map "u" #'agent-dashboard-unmark)
+(keymap-set agent-dashboard-mode-map "U" #'agent-dashboard-unmark-all)
 (keymap-set agent-dashboard-mode-map "c" #'agent-new-session)
 (keymap-set agent-dashboard-mode-map "o" #'agent-dashboard-next-order)
 (keymap-set agent-dashboard-mode-map "g" #'agent-dashboard-refresh)
@@ -229,15 +283,20 @@ A digit answers the dialog on its screen with that option, and
 \\[agent-new-session] writes the first prompt of a new session like it.
 \\[agent-dashboard-scroll-preview] and \\[agent-dashboard-scroll-preview-back] scroll its preview, or open it.
 
-\\[agent-dashboard-next-order] lists the sessions in the next order, \\[agent-dashboard-refresh] draws the
-list again and \\[agent-dashboard-quit] leaves it.
+\\[agent-dashboard-mark] marks it and \\[agent-dashboard-unmark] unmarks it; \\[agent-dashboard-unmark-all] unmarks every session.  While
+sessions are marked, the keys that reply, snooze and exit act on all of
+them and not on the one at point.
+
+\\[agent-dashboard-toggle-snoozed-view] shows the snoozed sessions, which the list leaves out, or leaves
+them out again.  \\[agent-dashboard-next-order] lists the sessions in the next order, \\[agent-dashboard-refresh] draws
+the list again and \\[agent-dashboard-quit] leaves it.
 
 Once a session is replied to, answered, snoozed or exited, point stays
 on its line, where the next session comes.
 
 \\{agent-dashboard-mode-map}"
-  (setq tabulated-list-padding 1
-        tabulated-list-sort-key nil
+  (setq tabulated-list-sort-key nil
+        agent-dashboard--show-snoozed (not agent-hide-snoozed-sessions)
         mode-line-process '(:eval (agent-dashboard--mode-line)))
   (hl-line-mode 1)
   (agent-dashboard--setup))
@@ -249,8 +308,11 @@ opened from it goes below the preview, and a new session written from it
 is like the one at point, whether `agent-new-session' is called by its
 key here or from the menu.  This runs when the mode is turned on, and
 again in an open dashboard when this library is loaded again, as an
-update does: each setting is then made once more and the timer replaced."
-  (setq-local revert-buffer-function #'agent-dashboard--revert
+update does: each setting is then made once more and the timer replaced.
+The padding of the list is the room of a session's mark, see
+`agent-dashboard--mark-tag'."
+  (setq-local tabulated-list-padding (length agent-dashboard--mark-tag)
+              revert-buffer-function #'agent-dashboard--revert
               agent--compose-display-action-function
               #'agent-dashboard--compose-action
               agent--new-session-context-function
@@ -263,15 +325,18 @@ update does: each setting is then made once more and the timer replaced."
 ;;;###autoload
 (defun agent-dashboard ()
   "List the open sessions with what each waits for, to act on them from here.
-Each session has a line: its state and for how long, its name, its
-account and what it waits for or is doing.  The sessions that need you
-come first, and \\<agent-dashboard-mode-map>\\[agent-dashboard-next-order] lists them by their latest change or their
-latest start instead.  A preview below the list shows what the session
-at point last wrote, unless `agent-dashboard-preview' is nil.
+Each session has a line: its state and for how long, its project, its
+name and what it waits for or is doing.  The sessions that need you come
+first, and \\<agent-dashboard-mode-map>\\[agent-dashboard-next-order] lists them by their latest change or their latest start
+instead.  Snoozed sessions are left out, as `agent-hide-snoozed-sessions'
+leaves them out of the switcher, until \\[agent-dashboard-toggle-snoozed-view] shows them.  A preview
+below the list shows what the session at point last wrote, unless
+`agent-dashboard-preview' is nil.
 
 The keys of `agent-dashboard-mode' act on the session at point without
 going to it: \\[agent-dashboard-reply] replies, a digit answers a dialog, \\[agent-dashboard-toggle-snooze] snoozes and
-\\[agent-dashboard-exit] exits.  The list keeps itself current while it is in sight."
+\\[agent-dashboard-exit] exits.  \\[agent-dashboard-mark] marks sessions, for those keys to act on all of them.
+The list keeps itself current while it is in sight."
   (interactive)
   (pop-to-buffer (get-buffer-create agent-dashboard--buffer-name)
                  '((display-buffer-reuse-window display-buffer-same-window)))
@@ -283,13 +348,20 @@ going to it: \\[agent-dashboard-reply] replies, a digit answers a dialog, \\[age
 
 (defun agent-dashboard--mode-line ()
   "Return what the mode line says of the current dashboard buffer.
-That is the order of its list, and why the list could not be refreshed
-when the last try failed."
+That is the order of its list, how many sessions are marked, how many
+snoozed ones it leaves out, and why the list could not be refreshed when
+the last try failed."
   (concat
    (format " by %s"
            (if tabulated-list-sort-key
                (format "column %s" (car tabulated-list-sort-key))
              (alist-get agent-dashboard--order agent-dashboard--orders)))
+   (if agent-dashboard--marked
+       (format ", %d marked" (length agent-dashboard--marked))
+     "")
+   (if (> agent-dashboard--hidden 0)
+       (format ", %d snoozed hidden" agent-dashboard--hidden)
+     "")
    (if agent-dashboard--failure
        (propertize (format " [not refreshed: %s]" agent-dashboard--failure)
                    'face 'error)
@@ -311,27 +383,51 @@ when the last try failed."
 ;;;; What the list shows
 
 (defun agent-dashboard--read-rows ()
-  "Return what the dashboard shows of each open session, as a list of rows.
-A row is the plist `agent-dashboard--row' returns."
-  (mapcar #'agent-dashboard--row
-          (seq-uniq (seq-filter #'buffer-live-p (agent--find-all-buffers)))))
+  "Return what the dashboard shows of each session it lists, as a list of rows.
+A row is the plist `agent-dashboard--row' returns.  The sessions are
+those the current buffer, the dashboard's, lists."
+  (mapcar #'agent-dashboard--row (agent-dashboard--listed-sessions)))
+
+(defun agent-dashboard--listed-sessions ()
+  "Return the buffers of the sessions that the current dashboard buffer lists.
+Those are the open sessions, without the snoozed ones unless
+`agent-dashboard--show-snoozed' is non-nil."
+  (let ((sessions (agent-dashboard--sessions)))
+    (if agent-dashboard--show-snoozed
+        sessions
+      (seq-remove #'agent-session-snoozed-p sessions))))
+
+(defun agent-dashboard--sessions ()
+  "Return the buffers of the open sessions."
+  (seq-uniq (seq-filter #'buffer-live-p (agent--find-all-buffers))))
+
+(defun agent-dashboard--count-hidden ()
+  "Return how many open sessions the current dashboard buffer leaves out.
+Those are the snoozed ones, unless it lists them."
+  (if agent-dashboard--show-snoozed
+      0
+    (seq-count #'agent-session-snoozed-p (agent-dashboard--sessions))))
 
 (defun agent-dashboard--row (buffer)
   "Return what the dashboard shows of session BUFFER, as a plist.
-`:buffer' is BUFFER and `:name' the name it goes by.  `:state' is its
-display state, as `agent-session-display-state' returns it, `:snoozed'
-whether it is snoozed, and `:changed-at', `:waiting-at' and
-`:started-at' the times its state last changed, it last began to wait
-and it started.  `:dialog' is the text of a dialog its screen shows in
-place of the input box, with `:options' the digits that choose among its
-options and `:labels' an alist of each digit to its option's label.
-`:status' is one line saying what it waits for or does, and `:task' the
-title of the Org task it works on.  Each is nil when there is none."
+`:buffer' is BUFFER and `:name' the name it goes by, which is made of
+`:project', the name of the project it runs in, and `:instance', the
+name it has within that project.  `:state' is its display state, as
+`agent-session-display-state' returns it, `:snoozed' whether it is
+snoozed, and `:changed-at', `:waiting-at' and `:started-at' the times
+its state last changed, it last began to wait and it started.  `:dialog'
+is the text of a dialog its screen shows in place of the input box, with
+`:options' the digits that choose among its options and `:labels' an
+alist of each digit to its option's label.  `:status' is one line saying
+what it waits for or does, and `:task' the title of the Org task it
+works on.  Each is nil when there is none."
   (let* ((screen (agent-dashboard--screen buffer))
          (state (agent-session-display-state buffer))
          (dialog (agent-dashboard--dialog-card screen)))
     (list :buffer buffer
           :name (agent-display-name buffer)
+          :project (agent--buffer-session-name buffer)
+          :instance (agent-dashboard--instance buffer)
           :state state
           :snoozed (and (agent-session-snoozed-p buffer) t)
           :changed-at (buffer-local-value 'agent--session-state-changed-at
@@ -344,6 +440,18 @@ title of the Org task it works on.  Each is nil when there is none."
           :labels (and dialog (plist-get screen :labels))
           :status (agent-dashboard--status buffer state screen)
           :task (agent-dashboard--task buffer))))
+
+(defun agent-dashboard--instance (buffer)
+  "Return the name session BUFFER goes by within its project.
+That is its instance name, \"default\" for a session started without
+one, followed by what its backend adds to its name, as it adds the mark
+of a branch of a conversation."
+  (agent--display-name-with-suffix
+   buffer (agent--detect-backend buffer)
+   (or (if-let* ((session (agent-session buffer)))
+           (agent-session-instance session)
+         (agent--session-instance-from-buffer-name (buffer-name buffer)))
+       "default")))
 
 (defun agent-dashboard--screen (buffer)
   "Return what the screen of session BUFFER shows, as its backend reads it.
@@ -468,12 +576,14 @@ loaded."
        (agent-auto-session-task-title buffer)))
 
 (defun agent-dashboard--signature (rows)
-  "Return what of ROWS calls for drawing the list again once it changes."
-  (mapcar (lambda (row)
-            (mapcar (lambda (key) (plist-get row key))
-                    '(:buffer :name :state :snoozed :changed-at :waiting-at
-                      :dialog :status :task)))
-          rows))
+  "Return what calls for drawing the list again once it changes.
+That is what ROWS show and how many sessions the list leaves out."
+  (cons (agent-dashboard--count-hidden)
+        (mapcar (lambda (row)
+                  (mapcar (lambda (key) (plist-get row key))
+                          '(:buffer :name :project :instance :state :snoozed
+                            :changed-at :waiting-at :dialog :status :task)))
+                rows)))
 
 ;;;; What a session last wrote
 
@@ -559,100 +669,151 @@ The value is a cons of the two, or nil when MESSAGES hold neither."
   "Draw the list in the current buffer, which is the dashboard's.
 ROWS are what to draw, as `agent-dashboard--read-rows' returns them, and
 are read now when nil.  Point stays on its session, in the buffer and in
-each window that shows it, and the preview is brought up to date."
+each window that shows it, a session still listed keeps its mark, and
+the preview is brought up to date."
   (let* ((rows (or rows (agent-dashboard--read-rows)))
-         (tasks (seq-some (lambda (row) (plist-get row :task)) rows)))
+         (lines (mapcar #'agent-dashboard--line (agent-dashboard--sorted rows)))
+         (columns (agent-dashboard--columns-shown lines)))
     (setq agent-dashboard--drawn-rows rows
           agent-dashboard--signature (agent-dashboard--signature rows)
+          agent-dashboard--hidden (agent-dashboard--count-hidden)
           agent-dashboard--drawn-at (float-time)
           agent-dashboard--failure nil
-          tabulated-list-format (agent-dashboard--format rows tasks)
-          tabulated-list-entries (mapcar (lambda (row)
-                                           (agent-dashboard--entry row tasks))
-                                         (agent-dashboard--sorted rows)))
+          tabulated-list-format (agent-dashboard--format columns lines)
+          tabulated-list-entries (mapcar (lambda (line)
+                                           (agent-dashboard--entry line columns))
+                                         lines)
+          agent-dashboard--marked (agent-dashboard--marked-sessions))
     (agent-dashboard--drop-lost-sort-key)
     (tabulated-list-init-header)
     (agent-dashboard--print)
     (agent-dashboard--fit-list)
     (agent-dashboard--update-preview)))
 
-(defun agent-dashboard--format (rows tasks)
-  "Return the `tabulated-list-format' whose columns fit ROWS.
-TASKS non-nil adds the column of the tasks that sessions work on."
-  (vconcat
-   (list (list "State" 14 #'agent-dashboard--state-before-p)
-         (list "For" 5 #'agent-dashboard--age-before-p :right-align t)
-         (list "Session"
-               (agent-dashboard--width rows #'agent-dashboard--session-cell
-                                       12 44)
-               t)
-         (list "Account"
-               (agent-dashboard--width rows #'agent-dashboard--account-cell
-                                       7 16)
-               t))
-   (when tasks
-     (list (list "Task"
-                 (agent-dashboard--width rows #'agent-dashboard--task-cell
-                                         4 30)
-                 t)))
-   (list (list "Status" 0 nil))))
+(defun agent-dashboard--line (row)
+  "Return the session of ROW with the text it has in each column of the list.
+A cons of the session buffer and a list of strings, one for each of
+`agent-dashboard--columns'.  The texts of a snoozed session are set
+aside from the others; see `agent-dashboard--set-aside'."
+  (let ((texts (mapcar (lambda (column) (funcall (nth 1 column) row))
+                       agent-dashboard--columns)))
+    (cons (plist-get row :buffer)
+          (if (plist-get row :snoozed)
+              (mapcar #'agent-dashboard--set-aside texts)
+            texts))))
 
-(defun agent-dashboard--width (rows cell least most)
-  "Return the width of a column that holds what CELL returns for each of ROWS.
-CELL is called with a row and returns the text shown for it.  The width
-is that of the widest text, and no less than LEAST nor more than MOST."
-  (min most
-       (max least
-            (apply #'max 0 (mapcar (lambda (row)
-                                     (string-width (funcall cell row)))
-                                   rows)))))
+(defun agent-dashboard--set-aside (text)
+  "Return a copy of TEXT as the line of a snoozed session shows it.
+That is in italics and dimmed: the faces `agent-snoozed' and `shadow' go
+behind those TEXT has."
+  (let ((copy (copy-sequence text)))
+    (add-face-text-property 0 (length copy) 'agent-snoozed t copy)
+    (add-face-text-property 0 (length copy) 'shadow t copy)
+    copy))
+
+(defun agent-dashboard--columns-shown (lines)
+  "Return the positions in `agent-dashboard--columns' of the columns to show.
+LINES are what `agent-dashboard--line' returned for the sessions listed.
+An optional column is shown only when it has text for one of them."
+  (seq-filter
+   (lambda (index)
+     (or (not (plist-get (cddr (nth index agent-dashboard--columns))
+                         :optional))
+         (seq-some (lambda (line)
+                     (not (string-empty-p (nth index (cdr line)))))
+                   lines)))
+   (number-sequence 0 (1- (length agent-dashboard--columns)))))
+
+(defun agent-dashboard--format (columns lines)
+  "Return the `tabulated-list-format' of COLUMNS, each as wide as its text.
+COLUMNS are positions in `agent-dashboard--columns' and LINES what
+`agent-dashboard--line' returned for the sessions listed.  The last
+column takes what is left of the line."
+  (let ((last (car (last columns))))
+    (vconcat
+     (mapcar (lambda (index)
+               (pcase-let ((`(,name ,_cell . ,properties)
+                            (nth index agent-dashboard--columns)))
+                 (append (list name
+                               (if (eql index last)
+                                   0
+                                 (agent-dashboard--width index lines))
+                               (plist-get properties :sort))
+                         (and (plist-get properties :right-align)
+                              '(:right-align t)))))
+             columns))))
+
+(defun agent-dashboard--width (index lines)
+  "Return the width of the column at INDEX of `agent-dashboard--columns'.
+That of the widest text it has in LINES or of its name, whichever is
+wider, and no more than its `:most'.  LINES are what
+`agent-dashboard--line' returned for the sessions listed.  The column's
+`:width' function measures a text where `string-width' does not."
+  (pcase-let* ((`(,name ,_cell . ,properties)
+                (nth index agent-dashboard--columns))
+               (measure (or (plist-get properties :width) #'string-width))
+               (widest (apply #'max (string-width name)
+                              (mapcar (lambda (line)
+                                        (funcall measure
+                                                 (nth index (cdr line))))
+                                      lines))))
+    (min widest (or (plist-get properties :most) widest))))
+
+(defun agent-dashboard--entry (line columns)
+  "Return the element of `tabulated-list-entries' that shows LINE in COLUMNS.
+LINE is as `agent-dashboard--line' returns it and COLUMNS are positions
+in `agent-dashboard--columns'."
+  (list (car line)
+        (vconcat (mapcar (lambda (index) (nth index (cdr line))) columns))))
+
+(defun agent-dashboard--state-cell (row)
+  "Return the text of the state of ROW, in the face the switcher gives it."
+  (propertize (pcase (plist-get row :state)
+                ('waiting "waiting")
+                ('background-waiting "waiting+bg")
+                ('busy "working")
+                (_ "unknown"))
+              'face (agent--session-face (plist-get row :buffer)
+                                         (plist-get row :state))))
+
+(defun agent-dashboard--age-cell (row)
+  "Return for how long the session of ROW has been in its state, or \"\"."
+  (or (agent--session-state-age (plist-get row :buffer)) ""))
+
+(defun agent-dashboard--icon-cell (row)
+  "Return the icon of the backend of the session of ROW, or \"\".
+The icon of a snoozed session is drawn in the color of dimmed text."
+  (if-let* ((backend (agent--detect-backend (plist-get row :buffer))))
+      (agent-backend-icon-string backend
+                                 (and (plist-get row :snoozed) 'shadow))
+    ""))
+
+(defun agent-dashboard--icon-columns (icon)
+  "Return how many columns ICON, the text of a backend's icon, takes on screen.
+An icon that is an image takes its width in characters of the frame,
+rounded up, where `string-width' would count the one character that
+shows it and leave what follows it out of line."
+  (let ((image (and (not (string-empty-p icon))
+                    (get-text-property 0 'display icon))))
+    (if (and (eq (car-safe image) 'image) (display-images-p))
+        (ceiling (car (image-size image t)) (frame-char-width))
+      (string-width icon))))
+
+(defun agent-dashboard--project-cell (row)
+  "Return the name of the project the session of ROW runs in."
+  (plist-get row :project))
 
 (defun agent-dashboard--session-cell (row)
-  "Return the text that names the session of ROW: its icon and its name."
-  (agent--session-label-base (plist-get row :buffer)))
-
-(defun agent-dashboard--account-cell (row)
-  "Return the name of the account the session of ROW runs under, or \"\"."
-  (agent--session-account-name (plist-get row :buffer)))
+  "Return the name the session of ROW has within its project."
+  (plist-get row :instance))
 
 (defun agent-dashboard--task-cell (row)
   "Return the title of the task the session of ROW works on, or \"\"."
   (or (plist-get row :task) ""))
 
-(defun agent-dashboard--entry (row tasks)
-  "Return the element of `tabulated-list-entries' that shows ROW.
-TASKS non-nil means the list has the column of tasks.  The cells of a
-snoozed session are dimmed."
-  (let ((cells (append (list (agent-dashboard--state-cell row)
-                             (or (agent--session-state-age
-                                  (plist-get row :buffer))
-                                 "")
-                             (agent-dashboard--session-cell row)
-                             (agent-dashboard--account-cell row))
-                       (and tasks (list (agent-dashboard--task-cell row)))
-                       (list (plist-get row :status)))))
-    (list (plist-get row :buffer)
-          (vconcat (if (plist-get row :snoozed)
-                       (cons (car cells)
-                             (mapcar #'agent-dashboard--dimmed (cdr cells)))
-                     cells)))))
-
-(defun agent-dashboard--state-cell (row)
-  "Return the text of the state of ROW, in the face the switcher gives it."
-  (propertize (concat (pcase (plist-get row :state)
-                        ('waiting "waiting")
-                        ('background-waiting "waiting+bg")
-                        ('busy "working")
-                        (_ "unknown"))
-                      (if (plist-get row :snoozed) " (z)" ""))
-              'face (agent--session-face (plist-get row :buffer)
-                                         (plist-get row :state))))
-
-(defun agent-dashboard--dimmed (text)
-  "Return a copy of TEXT in the face `shadow', behind the faces it has."
-  (let ((copy (copy-sequence text)))
-    (add-face-text-property 0 (length copy) 'shadow t copy)
-    copy))
+(defun agent-dashboard--status-cell (row)
+  "Return the line saying what the session of ROW waits for or does."
+  (plist-get row :status))
 
 (defun agent-dashboard--drop-lost-sort-key ()
   "Stop sorting by a column that the list no longer has.
@@ -668,12 +829,15 @@ The column of tasks comes and goes with the sessions that work on one."
   "Print the list, leaving the buffer and each window that shows it as it was.
 Point stays on its session, in the buffer and in each window, and each
 window starts at the line it started at.  A session that is gone leaves
-point on the line it was on.  The line that `hl-line-mode' marks is
-marked again, since printing from a timer runs no command that would."
+point on the line it was on.  The marked sessions have their mark again,
+which printing takes off.  The line that `hl-line-mode' highlights is
+highlighted again, since printing from a timer runs no command that
+would."
   (let ((place (agent-dashboard--place (point)))
         (views (mapcar #'agent-dashboard--view
                        (get-buffer-window-list nil nil t))))
     (tabulated-list-print)
+    (agent-dashboard--show-marks)
     (goto-char (agent-dashboard--place-position place))
     (mapc #'agent-dashboard--restore-view views)
     (agent-dashboard--forget-release)
@@ -714,29 +878,31 @@ see `agent-dashboard--release'."
             (line-number-at-pos)
             (current-column)))))
 
-(defun agent-dashboard--release (session)
-  "Note that SESSION was dealt with from the dashboard, when that is open.
-A session replied to, answered, snoozed or exited leaves the place of
-those that need the user.  So point does not follow SESSION the next
-time the list moves it: point stays on its line, where the next session
-comes.  That holds for `agent-dashboard--release-seconds', in case
-SESSION does not move at all."
+(defun agent-dashboard--release (sessions)
+  "Note that SESSIONS were dealt with from the dashboard, when that is open.
+SESSIONS is a list of session buffers.  A session replied to, answered,
+snoozed or exited leaves the place of those that need the user.  So
+point does not follow one of SESSIONS the next time the list moves it:
+point stays on its line, where the next session comes.  That holds for
+`agent-dashboard--release-seconds', in case the session does not move at
+all.  Each of SESSIONS also loses its mark."
   (when-let* ((buffer (get-buffer agent-dashboard--buffer-name)))
     (with-current-buffer buffer
-      (setq agent-dashboard--released (cons session (float-time))))))
+      (setq agent-dashboard--released (cons sessions (float-time)))
+      (agent-dashboard--forget-marks sessions))))
 
 (defun agent-dashboard--released-p (session)
   "Return non-nil while point is not to follow SESSION, just dealt with."
   (and session
-       (eq session (car agent-dashboard--released))
+       (memq session (car agent-dashboard--released))
        (< (- (float-time) (cdr agent-dashboard--released))
           agent-dashboard--release-seconds)))
 
 (defun agent-dashboard--forget-release ()
-  "Forget the session just dealt with once point is no longer on it.
-Point then follows it again like any other."
-  (unless (eq (tabulated-list-get-id (agent-dashboard--point))
-              (car agent-dashboard--released))
+  "Forget the sessions just dealt with once point is on none of them.
+Point then follows them again like any other."
+  (unless (memq (tabulated-list-get-id (agent-dashboard--point))
+                (car agent-dashboard--released))
     (setq agent-dashboard--released nil)))
 
 (defun agent-dashboard--place-position (place)
@@ -1041,8 +1207,10 @@ Percent signs are doubled, since a header line reads them as constructs."
             " answer a dialog, "
             "\\[agent-dashboard-toggle-snooze] snooze, "
             "\\[agent-dashboard-exit] exit, "
+            "\\[agent-dashboard-mark] mark, "
             "\\[agent-new-session] new, "
             "\\[agent-dashboard-next-order] order, "
+            "\\[agent-dashboard-toggle-snoozed-view] snoozed, "
             "\\[agent-dashboard-scroll-preview] scroll this"))))
 
 (defun agent-dashboard--close-preview ()
@@ -1368,40 +1536,131 @@ The preview closes, so that the session has the room the list had."
   (agent-dashboard--close-preview)
   (quit-window))
 
-(defun agent-dashboard-toggle-snooze ()
-  "Snooze the session at point, or unsnooze it when it is snoozed.
-A snooze is for the hours you give, or with none until you end it, as
-with `agent-toggle-snooze'.  Point stays on the line of a session it
-snoozes, where the next one comes, and goes with one it unsnoozes."
+(defun agent-dashboard--targets ()
+  "Return the sessions that a key of the list acts on, as a list of buffers.
+Those are the marked sessions, in the order the list has them, or else
+the session at point.  Signal a `user-error' when none is marked and the
+line at point has no session."
+  (or (seq-filter #'buffer-live-p (agent-dashboard--marked-sessions))
+      (list (agent-dashboard--session-at-point))))
+
+(defun agent-dashboard--names (sessions)
+  "Return how SESSIONS, a list of session buffers, are named in a message.
+One session goes by its name, and several by how many they are."
+  (cond ((cdr sessions) (format "%d sessions" (length sessions)))
+        ((buffer-live-p (car sessions)) (agent-display-name (car sessions)))
+        (t "a session that has ended")))
+
+(defun agent-dashboard-toggle-snoozed-view ()
+  "Show the snoozed sessions in the list, or leave them out again.
+The list leaves them out when the dashboard is first opened, unless
+`agent-hide-snoozed-sessions' is nil.  Shown, they come last, in italics
+and dimmed.  A marked session that leaves the list loses its mark."
   (interactive)
-  (let* ((session (agent-dashboard--session-at-point))
-         (snoozed (agent-session-snoozed-p session)))
-    (agent-toggle-snooze session (unless snoozed (agent--read-snooze-hours)))
-    (unless snoozed
-      (agent-dashboard--release session))
+  (setq agent-dashboard--show-snoozed (not agent-dashboard--show-snoozed))
+  (agent-dashboard--draw)
+  (message (if agent-dashboard--show-snoozed
+               "Snoozed sessions shown"
+             "Snoozed sessions left out")))
+
+(defun agent-dashboard-toggle-snooze ()
+  "Snooze the marked sessions, or the one at point when none is marked.
+A session that is snoozed is unsnoozed instead.  Of several sessions,
+those not yet snoozed are snoozed, and they are unsnoozed only when all
+of them are snoozed.  A snooze is for the hours you give, or with none
+until you end it, as with `agent-toggle-snooze'.  Point stays on the
+line of a session it snoozes, where the next one comes, and goes with
+one it unsnoozes."
+  (interactive)
+  (let* ((sessions (agent-dashboard--targets))
+         (awake (seq-remove #'agent-session-snoozed-p sessions))
+         (hours (and awake (agent--read-snooze-hours))))
+    (dolist (session (or awake sessions))
+      (agent-toggle-snooze session hours))
+    (if awake
+        (agent-dashboard--release awake)
+      (agent-dashboard--forget-marks sessions))
     (agent-dashboard--draw)))
 
 (defun agent-dashboard-exit (&optional without-skills)
-  "Exit the session at point, as `agent-exit' does in it, once you confirm.
-With WITHOUT-SKILLS non-nil, exit it as `agent-exit-without-skills'
-does, running none of its before-exit skills."
+  "Exit the marked sessions, or the one at point when none is marked.
+Each is exited as `agent-exit' exits the session it is called in, with
+no question of the dashboard's own.  With WITHOUT-SKILLS non-nil, each
+is exited as `agent-exit-without-skills' does, running none of its
+before-exit skills.  An error stops at the session it comes from: those
+before it are exited and the others keep their marks."
   (interactive)
-  (let ((session (agent-dashboard--session-at-point)))
-    (when (y-or-n-p (format "Exit %s%s? " (agent-display-name session)
-                            (if without-skills
-                                " without its before-exit skills"
-                              "")))
-      (with-current-buffer session
-        (if without-skills
-            (agent-exit-without-skills)
-          (agent-exit)))
-      (agent-dashboard--release session)
-      (agent-dashboard--redraw t))))
+  (let ((sessions (agent-dashboard--targets))
+        (exited nil))
+    (unwind-protect
+        (dolist (session sessions)
+          (with-current-buffer session
+            (if without-skills
+                (agent-exit-without-skills)
+              (agent-exit)))
+          (push session exited))
+      (agent-dashboard--release exited)
+      (agent-dashboard--redraw t))
+    (when (cdr sessions)
+      (message "Exiting %d sessions" (length sessions)))))
 
 (defun agent-dashboard-exit-without-skills ()
-  "Exit the session at point without its before-exit skills, once you confirm."
+  "Exit the marked sessions, or the one at point, without before-exit skills.
+See `agent-dashboard-exit'."
   (interactive)
   (agent-dashboard-exit t))
+
+;;;; Marking sessions
+
+(defun agent-dashboard-mark ()
+  "Mark the session at point and go to the next line.
+While sessions are marked, the keys that reply, snooze and exit act on
+all of them and not on the session at point; the other keys still act on
+the one at point.  A session loses its mark once such a key has dealt
+with it, and when it leaves the list."
+  (interactive)
+  (cl-pushnew (agent-dashboard--session-at-point) agent-dashboard--marked)
+  (agent-dashboard--mark-line t))
+
+(defun agent-dashboard-unmark ()
+  "Take the mark off the session at point and go to the next line."
+  (interactive)
+  (agent-dashboard--forget-marks (list (agent-dashboard--session-at-point)))
+  (agent-dashboard--mark-line nil))
+
+(defun agent-dashboard-unmark-all ()
+  "Take the mark off every session."
+  (interactive)
+  (setq agent-dashboard--marked nil)
+  (agent-dashboard--draw)
+  (message "No session is marked"))
+
+(defun agent-dashboard--mark-line (marked)
+  "Show the line at point as that of a session MARKED or not, and go on.
+Point goes to the next line.  The buffer does not count as modified."
+  (with-silent-modifications
+    (tabulated-list-put-tag (if marked agent-dashboard--mark-tag "") t))
+  (force-mode-line-update))
+
+(defun agent-dashboard--show-marks ()
+  "Put its mark on the line of each marked session, in the list as printed.
+The buffer does not count as modified."
+  (with-silent-modifications
+    (save-excursion
+      (dolist (session agent-dashboard--marked)
+        (when (agent-dashboard--goto-session session)
+          (tabulated-list-put-tag agent-dashboard--mark-tag))))))
+
+(defun agent-dashboard--marked-sessions ()
+  "Return the marked sessions that the list has, in the order it has them."
+  (seq-filter (lambda (session) (memq session agent-dashboard--marked))
+              (mapcar #'car tabulated-list-entries)))
+
+(defun agent-dashboard--forget-marks (sessions)
+  "Take the mark off each of SESSIONS, a list of session buffers.
+The list shows it the next time it is drawn."
+  (setq agent-dashboard--marked
+        (seq-difference agent-dashboard--marked sessions #'eq)))
 
 (defun agent-dashboard--new-session-context ()
   "Return where a session like the one at point would run, or nil.
@@ -1427,59 +1686,67 @@ answered stay where they are.  Nil leaves it to `agent--compose-show'."
 ;;;; Replying
 
 (define-derived-mode agent-dashboard-reply-mode agent-compose-mode "Agent-Reply"
-  "Mode for writing a reply to a session listed in the dashboard.
+  "Mode for writing a reply to sessions listed in the dashboard.
 See `agent-dashboard-reply', which opens the buffer."
   (setq agent--compose-send-function #'agent-dashboard--reply-send))
 
 (defun agent-dashboard-reply ()
-  "Write a reply to the session at point, in a buffer that opens for it.
-There \\<agent-compose-mode-map>\\[agent-compose-send] sends the reply and \\[agent-compose-cancel] gives it up.  The reply is
-sent as a prompt of your own, and only while the session is where it was
-when you began: if it has written since, or taken another prompt, the
-preview shows what is new and the reply stays in its buffer for you to
-send again once you have read it.  A reply to a session that is working
-joins the turn it is in.  Text begun for the session earlier is still in
-the buffer."
+  "Write a reply to the marked sessions, or to the one at point when none is.
+It is written in a buffer that opens for it, where \\<agent-compose-mode-map>\\[agent-compose-send] sends the reply
+and \\[agent-compose-cancel] gives it up.  The reply is sent as a prompt of your own, and
+to a session only while it is where it was when you began: if it has
+written since, or taken another prompt, the preview shows what is new
+and the reply stays in its buffer for you to send again once you have
+read it.  Of several sessions, those that are where they were are sent
+the reply, and it stays in its buffer for the others alone.  A reply to
+a session that is working joins the turn it is in.  Text begun for the
+same sessions earlier is still in the buffer."
   (interactive)
-  (let ((session (agent-dashboard--session-at-point)))
+  (let ((sessions (agent-dashboard--targets)))
     (agent-dashboard--draw)
-    (agent--compose-show (agent-dashboard--reply-buffer session))))
+    (agent--compose-show (agent-dashboard--reply-buffer sessions))))
 
-(defun agent-dashboard--reply-buffer (session)
-  "Return the buffer in which a reply to SESSION is written.
-A buffer that holds text begun for SESSION is returned as it is.  An
-empty one, old or new, is bound to where SESSION stands now, which is
-read before a buffer is made, so that a session that cannot be read
-leaves none behind."
-  (let ((draft (agent-dashboard--reply-draft session)))
+(defun agent-dashboard--reply-buffer (sessions)
+  "Return the buffer in which a reply to SESSIONS is written.
+SESSIONS is a list of session buffers.  A buffer that holds text begun
+for them is returned as it is.  An empty one, old or new, is bound to
+where each of them stands now, which is read before a buffer is made, so
+that a session that cannot be read leaves none behind."
+  (let ((draft (agent-dashboard--reply-draft sessions)))
     (if (and draft
              (not (string-blank-p (with-current-buffer draft
                                     (buffer-string)))))
         draft
-      (let ((basis (agent-dashboard--reply-basis session)))
+      (let ((targets (mapcar (lambda (session)
+                               (cons session
+                                     (agent-dashboard--reply-basis session)))
+                             sessions)))
         (with-current-buffer
             (or draft (generate-new-buffer
                        (format "*agent-reply: %s*"
-                               (agent-display-name session))))
+                               (agent-dashboard--names sessions))))
           (agent-dashboard-reply-mode)
-          (setq agent-dashboard--reply-session session
-                agent-dashboard--reply-basis basis
-                header-line-format (agent-dashboard--reply-header session))
+          (setq agent-dashboard--reply-targets targets
+                header-line-format (agent-dashboard--reply-header sessions))
           (current-buffer))))))
 
-(defun agent-dashboard--reply-draft (session)
-  "Return the buffer in which a reply to SESSION is being written, or nil."
+(defun agent-dashboard--reply-draft (sessions)
+  "Return the buffer in which a reply to SESSIONS is being written, or nil.
+SESSIONS is a list of session buffers, and the buffer is one whose reply
+goes to them and to no other."
   (seq-find (lambda (buffer)
-              (eq (buffer-local-value 'agent-dashboard--reply-session buffer)
-                  session))
+              (when-let* ((targets (buffer-local-value
+                                    'agent-dashboard--reply-targets buffer)))
+                (seq-set-equal-p (mapcar #'car targets) sessions #'eq)))
             (buffer-list)))
 
-(defun agent-dashboard--reply-header (session)
-  "Return the header line of the buffer in which a reply to SESSION is written.
-Percent signs are doubled, since a header line reads them as constructs."
+(defun agent-dashboard--reply-header (sessions)
+  "Return the header line of the buffer in which a reply to SESSIONS is written.
+SESSIONS is a list of session buffers.  Percent signs are doubled, since
+a header line reads them as constructs."
   (string-replace
    "%" "%%"
-   (concat (format "Reply to %s.  " (agent-display-name session))
+   (concat (format "Reply to %s.  " (agent-dashboard--names sessions))
            (substitute-command-keys
             (concat "\\<agent-compose-mode-map>\\[agent-compose-send] send, "
                     "\\[agent-compose-cancel] cancel")))))
@@ -1501,36 +1768,72 @@ nothing either: it wrote nothing to read."
                (plist-get (agent-dashboard--transcript session) :last)))))
 
 (defun agent-dashboard--reply-send (text _arg)
-  "Send TEXT, written in the current buffer, to the session it replies to.
-For `agent--compose-send-function'.  Nothing is sent, and the buffer
-stays as it is, when the session has ended, TEXT is empty, the session
-no longer stands where it did when the reply was begun, or `agent-reply'
-refuses it.  The first of those times that the session has moved on, the
-reply is bound to where it stands now, so that sending again sends it."
-  (let ((session agent-dashboard--reply-session))
-    (unless (buffer-live-p session)
-      (user-error "Its session has ended; the text stays in this buffer"))
-    (when (string-empty-p text)
-      (user-error "Nothing to send"))
-    (agent-dashboard--reply-check-basis session)
-    (when-let* ((refusal (agent-reply-as-user text session)))
-      (user-error "Not sent to %s: %s" (agent-display-name session) refusal))
-    (agent--compose-done (current-buffer))
-    (agent-dashboard--release session)
-    (agent-dashboard--redraw t)
-    (message "Sent to %s" (agent-display-name session))))
+  "Send TEXT, written in the current buffer, to the sessions it replies to.
+For `agent--compose-send-function'.  Nothing is sent when TEXT is empty.
+TEXT goes to each session unless `agent-dashboard--reply-refusal' gives
+a reason not to send it there.  While there is such a session the buffer
+stays, with TEXT, as a reply to those sessions alone, and an error says
+why each was not sent it."
+  (when (string-empty-p text)
+    (user-error "Nothing to send"))
+  (let* ((outcomes (mapcar (lambda (target)
+                             (cons target
+                                   (agent-dashboard--reply-refusal target
+                                                                   text)))
+                           agent-dashboard--reply-targets))
+         (held (seq-filter #'cdr outcomes))
+         (sent (mapcar #'caar (seq-remove #'cdr outcomes))))
+    (unless held
+      (agent--compose-done (current-buffer)))
+    (agent-dashboard--release sent)
+    (agent-dashboard--redraw (and sent t))
+    (if held
+        (agent-dashboard--reply-held held sent)
+      (message "Sent to %s" (agent-dashboard--names sent)))))
 
-(defun agent-dashboard--reply-check-basis (session)
-  "Signal a `user-error' when SESSION has moved on since the reply was begun.
-The reply written in the current buffer is then bound to where SESSION
-stands now, and the dashboard is drawn again so that its preview shows
-what is new."
-  (let ((basis (agent-dashboard--reply-basis session)))
-    (unless (equal basis agent-dashboard--reply-basis)
-      (setq agent-dashboard--reply-basis basis)
-      (agent-dashboard--redraw)
-      (user-error "%s has moved on since you began; read it, then send again"
-                  (agent-display-name session)))))
+(defun agent-dashboard--reply-refusal (target text)
+  "Send TEXT to the session of TARGET, or return why it is not sent there.
+TARGET is an element of `agent-dashboard--reply-targets'.  Return nil
+once TEXT is sent, and otherwise the reason, as a string; an error met
+on the way is a reason too, so that the sessions after this one are
+still tried."
+  (condition-case err
+      (agent-dashboard--reply-attempt target text)
+    (error (error-message-string err))))
+
+(defun agent-dashboard--reply-attempt (target text)
+  "Send TEXT to the session of TARGET and return nil, or return why not.
+TARGET is an element of `agent-dashboard--reply-targets'.  TEXT is not
+sent to a session that has ended, nor to one that no longer stands where
+it did when the reply was begun: TARGET is then bound to where it stands
+now, so that sending again sends to it.  Nor is it sent when
+`agent-reply-as-user' refuses it."
+  (pcase-let ((`(,session . ,basis) target))
+    (if (not (buffer-live-p session))
+        "its session has ended; the text stays in this buffer"
+      (let ((now (agent-dashboard--reply-basis session))
+            (name (agent-display-name session)))
+        (if (equal now basis)
+            (when-let* ((refusal (agent-reply-as-user text session)))
+              (format "%s: %s" name refusal))
+          (setcdr target now)
+          (format "%s has moved on since you began; read it, then send again"
+                  name))))))
+
+(defun agent-dashboard--reply-held (held sent)
+  "Keep the reply in the current buffer for the sessions of HELD, and say why.
+HELD is a list of conses, each of an element of
+`agent-dashboard--reply-targets' and the reason the reply was not sent
+to its session.  SENT is the list of the sessions it was sent to.  The
+buffer becomes a reply to the sessions of HELD alone, and a `user-error'
+gives the reasons."
+  (setq agent-dashboard--reply-targets (mapcar #'car held)
+        header-line-format (agent-dashboard--reply-header (mapcar #'caar held)))
+  (user-error "%sNot sent: %s"
+              (if sent
+                  (format "Sent to %s.  " (agent-dashboard--names sent))
+                "")
+              (string-join (mapcar #'cdr held) "; ")))
 
 ;;;; Answering a dialog
 
@@ -1572,7 +1875,7 @@ again so that it no longer says there is one."
 (defun agent-dashboard--send-answer (session key)
   "Send KEY, the digit of an option, to the dialog of SESSION and say so."
   (agent-session-send-key session key)
-  (agent-dashboard--release session)
+  (agent-dashboard--release (list session))
   (agent-dashboard--redraw t)
   (message "Answered %s with %s" (agent-display-name session) key))
 

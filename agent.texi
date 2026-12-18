@@ -1314,26 +1314,33 @@ one; the prompt marker's trailing space is a no-break space under @samp{eat}.
 @findex agent-dashboard
 @findex agent-dashboard-mode
 @vindex agent-dashboard-preview
-The command @code{agent-dashboard}@comma{} bound to @samp{d} in @code{agent-menu}@comma{} lists every open session in the buffer @samp{*agent-dashboard*}@comma{} in the selected window@comma{} so that the sessions can be read and acted on from one place without going to each. It is defined in @samp{agent-dashboard.el}@comma{} which loads when the command is first called. A session started out of sight with @code{agent-new-session} (@ref{Shared commands, , Shared commands}) needs no window of its own for this reason: it is found here.
+The command @code{agent-dashboard}@comma{} bound to @samp{d} in @code{agent-menu}@comma{} lists the open sessions in the buffer @samp{*agent-dashboard*}@comma{} in the selected window@comma{} so that the sessions can be read and acted on from one place without going to each. It is defined in @samp{agent-dashboard.el}@comma{} which loads when the command is first called. A session started out of sight with @code{agent-new-session} (@ref{Shared commands, , Shared commands}) needs no window of its own for this reason: it is found here.
 
-Each session has a line@comma{} the snoozed ones included@comma{} whatever @code{agent-hide-snoozed-sessions} says:
+Each session has a line:
 
-@multitable {aaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+@multitable {aaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
 @headitem Column
 @tab What it shows
 @item State
-@tab @samp{waiting}@comma{} @samp{waiting+bg} (waiting while background work runs)@comma{} @samp{working} or @samp{unknown}@comma{} in the face the session switcher gives that state; @samp{(z)} follows for a snoozed session@comma{} whose line is dimmed
+@tab @samp{waiting}@comma{} @samp{waiting+bg} (waiting while background work runs)@comma{} @samp{working} or @samp{unknown}@comma{} in the face the session switcher gives that state
 @item For
 @tab How long the session has been in that state
+@item (icon)
+@tab The icon of the session's backend@comma{} in a column with no heading that is only as wide as the icon
+@item Project
+@tab The name of the project the session runs in: the last part of its directory
 @item Session
-@tab The backend's icon and the session's name@comma{} as in the switcher
-@item Account
-@tab The account the session runs under
+@tab The name the session has within its project@comma{} @samp{default} for one started without a name
 @item Task
 @tab The title of the Org task the session works on (@ref{Unattended sessions on tagged tasks, , Unattended sessions on tagged tasks}); the column is there only while some session has one
 @item Status
 @tab What the session waits for@comma{} or is doing@comma{} in one line
 @end multitable
+
+Each column is as wide as the widest text it holds@comma{} or as its heading@comma{} and no wider@comma{} so that the status@comma{} which is last@comma{} has the rest of the line. A project's name is cut at 24 characters@comma{} a session's at 50 and a task's at 30. The account a session runs under has no column: the preview gives it.
+
+@findex agent-dashboard-toggle-snoozed-view
+Snoozed sessions are left out of the list@comma{} as @code{agent-hide-snoozed-sessions} leaves them out of the switcher (@ref{Shared commands, , Shared commands}); with that option nil the dashboard starts with them in. @samp{Z} (@code{agent-dashboard-toggle-snoozed-view}) shows them@comma{} and leaves them out again. Shown@comma{} they are in italics and dimmed@comma{} in the face @code{agent-snoozed}@comma{} and come last. While they are left out the mode line says how many there are@comma{} and a session that is snoozed@comma{} from here or elsewhere@comma{} leaves the list at once. A session that is being exited is snoozed first@comma{} so it leaves the list too.
 
 The status is the first of these that applies. A dialog that the session's screen shows in place of its input box@comma{} whatever the state: the word @samp{Dialog:} and the first two lines of what the dialog asks@comma{} its numbered options being left to the preview. For a working session@comma{} the status its agent published or the one derived from its activity. Otherwise what the status line of its last reply says: after @samp{Status: waiting on you} what it waits for@comma{} @samp{Done} with what follows it@comma{} @samp{Verify:} with what is pending verification@comma{} or @samp{In progress:} with what comes next. Without a status line@comma{} a status the agent published that is still current@comma{} and last the final line of the last reply. A session whose screen or transcript cannot be read says so in this column@comma{} with the reason. Only a backend that reads its sessions' screens can show a dialog@comma{} which today is Claude Code: a Codex session asks for approvals in the minibuffer and its line never shows one.
 
@@ -1348,9 +1355,12 @@ The list keeps itself current. While a window shows it@comma{} the sessions are 
 @findex agent-dashboard-exit-without-skills
 @findex agent-dashboard-refresh
 @findex agent-dashboard-quit
+@findex agent-dashboard-mark
+@findex agent-dashboard-unmark
+@findex agent-dashboard-unmark-all
 These keys act on the session at point:
 
-@multitable {aaaaaaaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+@multitable {aaaaaaaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
 @headitem Key
 @tab Command
 @tab What it does
@@ -1371,10 +1381,19 @@ These keys act on the session at point:
 @tab Snoozes the session@comma{} for the hours you give or until you end it@comma{} or unsnoozes it
 @item @samp{x}
 @tab @code{agent-dashboard-exit}
-@tab Exits the session as @code{agent-exit} does in it@comma{} once you confirm
+@tab Exits the session as @code{agent-exit} does in it@comma{} which is what @samp{x} does in @code{agent-menu}; the dashboard asks nothing first
 @item @samp{X}
 @tab @code{agent-dashboard-exit-without-skills}
-@tab Exits it without its before-exit skills@comma{} once you confirm
+@tab Exits it without its before-exit skills@comma{} as @samp{X} does in @code{agent-menu}
+@item @samp{m}@comma{} @samp{u}
+@tab @code{agent-dashboard-mark}@comma{} @code{agent-dashboard-unmark}
+@tab Mark the session@comma{} or take its mark off@comma{} and go to the next line
+@item @samp{U}
+@tab @code{agent-dashboard-unmark-all}
+@tab Takes the mark off every session
+@item @samp{Z}
+@tab @code{agent-dashboard-toggle-snoozed-view}
+@tab Shows the snoozed sessions@comma{} or leaves them out again
 @item @samp{c}
 @tab @code{agent-new-session}
 @tab Writes the first prompt of a new session with the backend and directory of this one
@@ -1389,6 +1408,8 @@ These keys act on the session at point:
 @tab Leaves the dashboard and closes its preview
 @end multitable
 
+A marked session has @samp{*} at the start of its line@comma{} and the mode line says how many are marked. While sessions are marked@comma{} @samp{r}@comma{} @samp{z}@comma{} @samp{x} and @samp{X} act on all of them and not on the session at point: one reply is written and sent to each@comma{} they are snoozed for the one duration you give (or@comma{} when all of them are snoozed already@comma{} unsnoozed)@comma{} and they are exited one after another. Nothing is asked before several sessions are exited either@comma{} so look at the marks first. The other keys still act on the session at point: a dialog is answered one session at a time@comma{} since each has to be read. A session loses its mark once one of those keys has dealt with it@comma{} and when it leaves the list.
+
 Since @samp{n} answers a dialog here@comma{} it does not move to the next line as it does in other lists. @samp{c} is the command that @samp{n} runs in @code{agent-menu} (@ref{Shared commands, , Shared commands}): called from the dashboard either way@comma{} it takes the backend and the directory of the session at point instead of those of the current buffer@comma{} and its buffer opens below the preview.
 
 @findex agent-dashboard-scroll-preview
@@ -1397,7 +1418,7 @@ Since @samp{n} answers a dialog here@comma{} it does not move to the next line a
 The preview@comma{} in the buffer @samp{*agent-dashboard-preview*} below the list@comma{} shows the session at point in full@comma{} and follows point. It gives the session's name@comma{} its state and for how long@comma{} its account@comma{} what it is about (the annotation the switcher shows)@comma{} its task and its status; the whole text of a dialog on its screen@comma{} with the digits that answer it; and the end of its conversation@comma{} which is your last prompt@comma{} cut to its first twelve lines@comma{} and the agent's last reply@comma{} whole. A prompt that came after that reply is shown after it@comma{} as not answered yet. The text is rendered with @code{gfm-view-mode} where @samp{markdown-mode} is installed. The preview keeps the place you scrolled it to@comma{} and point and mark in it@comma{} until the session writes again or a dialog comes on its screen@comma{} which is shown from the top. It opens with the list unless @code{agent-dashboard-preview} is nil@comma{} in which case @samp{SPC} opens it; @samp{q} in the preview closes it. Of the lines the two windows share@comma{} the list takes those its sessions need@comma{} no more than 45 percent@comma{} and takes or gives one back as a session comes or goes; the preview has the rest. A window that opens under the two@comma{} as the one of @code{agent-menu} does@comma{} takes its lines from the preview@comma{} so that every session stays in sight. At an end of the preview@comma{} @samp{SPC} and @samp{DEL} say that it is one.
 
 @findex agent-dashboard-reply
-@samp{r} opens a buffer below the preview for a reply@comma{} in which @samp{C-c C-c} sends it and @samp{C-c C-k} gives it up@comma{} leaving its text on the kill ring. A reply that is sent counts as a prompt you typed in the session (@code{agent-reply-as-user}@comma{} @ref{Reading and messaging sessions, , Reading and messaging sessions})@comma{} and is refused for the reasons a reply from the phone page is. It is sent only while the session is where it was when you began to write: if the session has written again since@comma{} taken another prompt@comma{} or begun or ended a turn@comma{} nothing is sent@comma{} the preview shows what is new@comma{} and the reply stays in its buffer@comma{} to be sent with @samp{C-c C-c} again once you have read it. A reply to a session that is working joins the turn it is in@comma{} and what the session writes meanwhile does not hold it. Text begun for a session and left in its buffer is found again by @samp{r} on that session.
+@samp{r} opens a buffer below the preview for a reply@comma{} in which @samp{C-c C-c} sends it and @samp{C-c C-k} gives it up@comma{} leaving its text on the kill ring. A reply that is sent counts as a prompt you typed in the session (@code{agent-reply-as-user}@comma{} @ref{Reading and messaging sessions, , Reading and messaging sessions})@comma{} and is refused for the reasons a reply from the phone page is. It is sent only while the session is where it was when you began to write: if the session has written again since@comma{} taken another prompt@comma{} or begun or ended a turn@comma{} nothing is sent@comma{} the preview shows what is new@comma{} and the reply stays in its buffer@comma{} to be sent with @samp{C-c C-c} again once you have read it. A reply to a session that is working joins the turn it is in@comma{} and what the session writes meanwhile does not hold it. Text begun for a session and left in its buffer is found again by @samp{r} on that session. A reply to several marked sessions is sent to each that is where it was@comma{} and stays in its buffer for the others alone@comma{} with an error that says which they are and why; sending again then reaches those of them that have been read.
 
 @findex agent-dashboard-answer
 @findex agent-dashboard-answer-yes

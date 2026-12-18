@@ -261,6 +261,23 @@ buffers the test made are killed."
   "Return the session buffers the dashboard lists, top first."
   (mapcar #'car tabulated-list-entries))
 
+(defun agent-dashboard-test--cells (session)
+  "Return the text SESSION has in each column, as an alist by column name."
+  (cl-mapcar #'cons
+             (mapcar #'car agent-dashboard--columns)
+             (cdr (agent-dashboard--line (agent-dashboard--row session)))))
+
+(defun agent-dashboard-test--marked-lines ()
+  "Return the names of the sessions whose line begins with a mark, top first."
+  (let (names)
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (when (looking-at-p (regexp-quote agent-dashboard--mark-tag))
+          (push (agent-display-name (tabulated-list-get-id)) names))
+        (forward-line 1)))
+    (nreverse names)))
+
 (defun agent-dashboard-test--status (session)
   "Return the status the dashboard would show for SESSION, without faces."
   (substring-no-properties (plist-get (agent-dashboard--row session) :status)))
@@ -313,6 +330,10 @@ buffers the test made are killed."
                      ("y" . agent-dashboard-answer-yes)
                      ("n" . agent-dashboard-answer-no)
                      ("z" . agent-dashboard-toggle-snooze)
+                     ("Z" . agent-dashboard-toggle-snoozed-view)
+                     ("m" . agent-dashboard-mark)
+                     ("u" . agent-dashboard-unmark)
+                     ("U" . agent-dashboard-unmark-all)
                      ("x" . agent-dashboard-exit)
                      ("X" . agent-dashboard-exit-without-skills)
                      ("c" . agent-new-session)
@@ -321,19 +342,65 @@ buffers the test made are killed."
                      ("q" . agent-dashboard-quit)))
       (should (eq (key-binding (kbd key)) command)))))
 
-(ert-deftest agent-dashboard-test-lists-every-open-session ()
-  "Each open session has a line, a snoozed one too, whatever hides it elsewhere."
+(ert-deftest agent-dashboard-test-lists-the-open-sessions ()
+  "Each open session has a line, whatever its backend."
   (agent-dashboard-test--with-sessions
     (agent-dashboard-test--session "alpha" :state 'waiting :changed 10)
     (agent-dashboard-test--session "beta" :state 'busy :changed 20
                                    :backend 'two)
+    (agent-dashboard-test--open)
+    (should (equal (sort (agent-dashboard-test--listed) #'string<)
+                   '("alpha" "beta")))
+    (should (eq major-mode 'agent-dashboard-mode))
+    (should (eq (window-buffer) (current-buffer)))))
+
+(ert-deftest agent-dashboard-test-snoozed-sessions-are-left-out-until-shown ()
+  "The list leaves snoozed sessions out, as the switcher does, until its key."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "alpha" :state 'waiting :changed 10)
     (agent-dashboard-test--session "gamma" :state 'waiting :snoozed t)
+    (agent-dashboard-test--session "delta" :state 'busy :snoozed t)
     (let ((agent-hide-snoozed-sessions t))
-      (agent-dashboard-test--open)
+      (agent-dashboard-test--open))
+    (should (equal (agent-dashboard-test--listed) '("alpha")))
+    (should (string-search "2 snoozed hidden" (agent-dashboard--mode-line)))
+    (agent-test-helper-with-messages messages
+      (agent-dashboard-toggle-snoozed-view)
+      (should (string-search "Snoozed sessions shown" messages)))
+    (should (equal (sort (agent-dashboard-test--listed) #'string<)
+                   '("alpha" "delta" "gamma")))
+    (should-not (string-search "hidden" (agent-dashboard--mode-line)))
+    (agent-dashboard-toggle-snoozed-view)
+    (should (equal (agent-dashboard-test--listed) '("alpha")))))
+
+(ert-deftest agent-dashboard-test-snoozed-view-starts-as-the-option-says ()
+  "With `agent-hide-snoozed-sessions' nil the list shows the snoozed ones."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "alpha" :state 'waiting :changed 10)
+    (agent-dashboard-test--session "gamma" :state 'waiting :snoozed t)
+    (agent-dashboard-test--open)
+    (should (equal (agent-dashboard-test--listed) '("alpha" "gamma")))
+    (should-not (string-search "hidden" (agent-dashboard--mode-line)))))
+
+(ert-deftest agent-dashboard-test-tick-sees-a-session-snoozed-elsewhere ()
+  "A session snoozed or unsnoozed elsewhere leaves or joins the list by itself."
+  (agent-dashboard-test--with-sessions
+    (let* ((session (agent-dashboard-test--session "alpha" :state 'waiting))
+           (hidden (agent-dashboard-test--session "beta" :state 'waiting
+                                                  :snoozed t))
+           (dashboard (let ((agent-hide-snoozed-sessions t))
+                        (agent-dashboard-test--open))))
+      (should (equal (agent-dashboard-test--listed) '("alpha")))
+      (with-current-buffer hidden
+        (setq agent--snoozed nil))
+      (agent-dashboard--tick dashboard)
       (should (equal (sort (agent-dashboard-test--listed) #'string<)
-                     '("alpha" "beta" "gamma")))
-      (should (eq major-mode 'agent-dashboard-mode))
-      (should (eq (window-buffer) (current-buffer))))))
+                     '("alpha" "beta")))
+      (with-current-buffer session
+        (setq agent--snoozed t))
+      (agent-dashboard--tick dashboard)
+      (should (equal (agent-dashboard-test--listed) '("beta")))
+      (should (string-search "1 snoozed hidden" (agent-dashboard--mode-line))))))
 
 (ert-deftest agent-dashboard-test-no-session-leaves-an-empty-list ()
   "With no session open the list is empty and the preview says so."
@@ -449,51 +516,121 @@ buffers the test made are killed."
       (should-error (agent-dashboard-answer "1") :type 'user-error)
       (should-not agent-dashboard-test--keys))))
 
-(ert-deftest agent-dashboard-test-line-shows-state-age-name-and-account ()
-  "A line gives the state in the switcher's face, its age, the name and account."
+(ert-deftest agent-dashboard-test-line-shows-state-age-project-and-name ()
+  "A line gives the state in the switcher's face, its age, the project and name."
   (agent-dashboard-test--with-sessions
-    (let* ((session (agent-dashboard-test--session
-                     "alpha" :state 'waiting :changed 125 :account "work"))
-           (cells (cadr (agent-dashboard--entry (agent-dashboard--row session)
-                                                nil))))
-      (should (equal (mapcar #'substring-no-properties (append cells nil))
-                     '("waiting" "2m" "alpha" "work" "")))
-      (should (eq (get-text-property 0 'face (aref cells 0)) 'agent-waiting)))
-    (let ((cells (cadr (agent-dashboard--entry
-                        (agent-dashboard--row
-                         (agent-dashboard-test--session
-                          "beta" :state 'waiting :background t))
-                        nil))))
-      (should (equal (substring-no-properties (aref cells 0)) "waiting+bg"))
-      (should (equal (aref cells 1) "")))
+    (let ((cells (agent-dashboard-test--cells
+                  (agent-dashboard-test--session
+                   "alpha" :state 'waiting :changed 125 :account "work"
+                   :directory "~/code/widgets/"))))
+      (should (equal (mapcar (lambda (cell)
+                               (cons (car cell)
+                                     (substring-no-properties (cdr cell))))
+                             cells)
+                     '(("State" . "waiting") ("For" . "2m") ("" . "")
+                       ("Project" . "widgets") ("Session" . "alpha")
+                       ("Task" . "") ("Status" . ""))))
+      (should (eq (get-text-property 0 'face (alist-get "State" cells
+                                                         nil nil #'equal))
+                  'agent-waiting)))
+    (let ((cells (agent-dashboard-test--cells
+                  (agent-dashboard-test--session
+                   "beta" :state 'waiting :background t))))
+      (should (equal (substring-no-properties
+                      (alist-get "State" cells nil nil #'equal))
+                     "waiting+bg"))
+      (should (equal (alist-get "For" cells nil nil #'equal) "")))
     (should (equal (substring-no-properties
-                    (aref (cadr (agent-dashboard--entry
-                                 (agent-dashboard--row
-                                  (agent-dashboard-test--session
-                                   "gamma" :state 'busy))
-                                 nil))
-                          0))
+                    (alist-get "State"
+                               (agent-dashboard-test--cells
+                                (agent-dashboard-test--session
+                                 "gamma" :state 'busy))
+                               nil nil #'equal))
                    "working"))
     (should (equal (substring-no-properties
-                    (aref (cadr (agent-dashboard--entry
-                                 (agent-dashboard--row
-                                  (agent-dashboard-test--session "delta"))
-                                 nil))
-                          0))
+                    (alist-get "State"
+                               (agent-dashboard-test--cells
+                                (agent-dashboard-test--session "delta"))
+                               nil nil #'equal))
                    "unknown"))))
 
-(ert-deftest agent-dashboard-test-snoozed-line-is-marked-and-dimmed ()
-  "A snoozed session says so beside its state, and the rest of its line is dim."
+(ert-deftest agent-dashboard-test-session-with-no-name-is-the-default-one ()
+  "A session started without a name goes by \"default\" in its project."
   (agent-dashboard-test--with-sessions
-    (let* ((session (agent-dashboard-test--session
-                     "alpha" :state 'waiting :snoozed t :account "work"))
-           (cells (cadr (agent-dashboard--entry (agent-dashboard--row session)
-                                                nil))))
-      (should (equal (substring-no-properties (aref cells 0)) "waiting (z)"))
-      (dolist (index '(2 3))
-        (should (memq 'shadow
-                      (ensure-list
-                       (get-text-property 0 'face (aref cells index)))))))))
+    (let ((session (agent-dashboard-test--session "alpha" :state 'waiting)))
+      (with-current-buffer session
+        (setf (agent-session-instance agent--session) nil))
+      (should (equal (plist-get (agent-dashboard--row session) :instance)
+                     "default"))
+      (should (equal (plist-get (agent-dashboard--row session) :project)
+                     "repo")))))
+
+(ert-deftest agent-dashboard-test-columns-are-as-wide-as-what-they-hold ()
+  "Each column but the last fits its widest text, or its name, and no more."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "alpha" :state 'waiting :changed 125
+                                   :account "work")
+    (agent-dashboard-test--open)
+    (should (equal (mapcar (lambda (column) (seq-take column 2))
+                           (append tabulated-list-format nil))
+                   '(("State" 7) ("For" 3) ("Project" 7) ("Session" 7)
+                     ("Status" 0))))
+    (should (plist-get (nthcdr 3 (aref tabulated-list-format 1)) :right-align))
+    (agent-dashboard-test--session
+     "a-session-whose-name-is-quite-long" :state 'waiting :background t
+     :changed 400000 :directory "~/code/a-project-with-a-long-name/")
+    (agent-dashboard--draw)
+    (should (equal (mapcar (lambda (column) (seq-take column 2))
+                           (append tabulated-list-format nil))
+                   '(("State" 10) ("For" 3) ("Project" 24) ("Session" 34)
+                     ("Status" 0))))
+    (should-not (string-search "work" (buffer-string)))))
+
+(ert-deftest agent-dashboard-test-icon-has-a-column-of-its-own ()
+  "A backend's icon has a narrow column with no name, only when there is one."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "alpha" :state 'waiting)
+    (agent-dashboard-test--open)
+    (should-not (seq-some (lambda (column) (equal (car column) ""))
+                          tabulated-list-format))
+    (agent-dashboard-test--register 'three :icon "@@")
+    (let ((iconed (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :backend 'three)))
+      (agent-dashboard--draw)
+      (should (equal (mapcar (lambda (column) (seq-take column 2))
+                             (append tabulated-list-format nil))
+                     '(("State" 7) ("For" 3) ("" 2) ("Project" 7)
+                       ("Session" 7) ("Status" 0))))
+      (should (equal (aref (cadr (assq iconed tabulated-list-entries)) 2)
+                     "@@")))))
+
+(ert-deftest agent-dashboard-test-icon-that-is-an-image-is-measured ()
+  "An image counts for the characters it covers, not for the one that shows it."
+  (let ((icon (propertize " " 'display '(image :type svg :data "<svg/>"))))
+    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+              ((symbol-function 'image-size) (lambda (&rest _) '(15 . 15)))
+              ((symbol-function 'frame-char-width) (lambda (&rest _) 6)))
+      (should (= (agent-dashboard--icon-columns icon) 3)))
+    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) nil)))
+      (should (= (agent-dashboard--icon-columns icon) 1)))
+    (should (= (agent-dashboard--icon-columns "CC") 2))
+    (should (= (agent-dashboard--icon-columns "") 0))))
+
+(ert-deftest agent-dashboard-test-snoozed-line-is-in-italics-and-dimmed ()
+  "A snoozed session's line is set aside by its faces, with no mark in its text."
+  (agent-dashboard-test--with-sessions
+    (let ((cells (agent-dashboard-test--cells
+                  (agent-dashboard-test--session
+                   "alpha" :state 'waiting :snoozed t))))
+      (should (equal (substring-no-properties
+                      (alist-get "State" cells nil nil #'equal))
+                     "waiting"))
+      (dolist (name '("State" "Project" "Session"))
+        (let ((faces (ensure-list
+                      (get-text-property
+                       0 'face (alist-get name cells nil nil #'equal)))))
+          (should (memq 'agent-snoozed faces))
+          (should (memq 'shadow faces)))))))
 
 (ert-deftest agent-dashboard-test-task-column-is-there-when-a-session-has-one ()
   "The column of tasks shows only while some session works on a task."
@@ -507,7 +644,7 @@ buffers the test made are killed."
                  (lambda (buffer) (and (eq buffer tasked) "Fix the build"))))
         (agent-dashboard--draw)
         (should (equal (mapcar #'car (append tabulated-list-format nil))
-                       '("State" "For" "Session" "Account" "Task" "Status")))
+                       '("State" "For" "Project" "Session" "Task" "Status")))
         (should (equal (aref (cadr (assq tasked tabulated-list-entries)) 4)
                        "Fix the build"))
         (should (equal (aref (cadr (assq plain tabulated-list-entries)) 4) ""))
@@ -515,7 +652,7 @@ buffers the test made are killed."
       (agent-dashboard--draw)
       (should-not tabulated-list-sort-key)
       (should (equal (mapcar #'car (append tabulated-list-format nil))
-                     '("State" "For" "Session" "Account" "Status"))))))
+                     '("State" "For" "Project" "Session" "Status"))))))
 
 ;;;; Order
 
@@ -1063,10 +1200,27 @@ buffers the test made are killed."
       (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
         (agent-dashboard-toggle-snooze))
       (should (agent-session-snoozed-p session))
-      (should (string-search "waiting (z)" (buffer-string)))
+      (should (equal (agent-dashboard-test--listed) '("alpha")))
+      (should-not (string-search "(z)" (buffer-string)))
+      (agent-dashboard-test--goto session)
       (agent-dashboard-toggle-snooze)
-      (should-not (agent-session-snoozed-p session))
-      (should-not (string-search "(z)" (buffer-string))))))
+      (should-not (agent-session-snoozed-p session)))))
+
+(ert-deftest agent-dashboard-test-session-snoozed-leaves-the-list ()
+  "While snoozed sessions are left out, snoozing one takes it off the list."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50)))
+      (let ((agent-hide-snoozed-sessions t))
+        (agent-dashboard-test--open))
+      (agent-dashboard-test--goto first)
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+        (agent-dashboard-toggle-snooze))
+      (should (equal (agent-dashboard-test--listed) '("beta")))
+      (should (eq (tabulated-list-get-id) second))
+      (should (string-search "1 snoozed hidden" (agent-dashboard--mode-line))))))
 
 (ert-deftest agent-dashboard-test-point-stays-on-the-line-of-a-session-snoozed ()
   "Snoozing leaves point where the next session comes; unsnoozing follows."
@@ -1113,7 +1267,7 @@ buffers the test made are killed."
       (agent-dashboard-test--session "beta" :state 'waiting :changed 50)
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto first)
-      (agent-dashboard--release first)
+      (agent-dashboard--release (list first))
       (agent-dashboard--draw)
       (should (eq (tabulated-list-get-id) first))
       (should (agent-dashboard--released-p first))
@@ -1177,29 +1331,205 @@ buffers the test made are killed."
               (should (= (window-total-height preview) preview-lines))))
         (kill-buffer side)))))
 
-(ert-deftest agent-dashboard-test-exit-keys-exit-once-confirmed ()
-  "The exit keys ask once, then exit the session as the menu's keys do in it."
+(ert-deftest agent-dashboard-test-exit-keys-exit-without-asking ()
+  "The exit keys exit the session as the menu's keys do in it, and ask nothing."
   (agent-dashboard-test--with-sessions
     (let ((session (agent-dashboard-test--session "alpha" :state 'waiting))
-          (asked nil) (answer nil) (exited nil))
+          (exited nil))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto session)
-      (cl-letf (((symbol-function 'y-or-n-p)
-                 (lambda (prompt) (push prompt asked) answer))
-                ((symbol-function 'agent-exit)
+      (cl-letf (((symbol-function 'agent-exit)
                  (lambda () (push (list 'with-skills (current-buffer)) exited)))
                 ((symbol-function 'agent-exit-without-skills)
                  (lambda () (push (list 'without (current-buffer)) exited))))
         (agent-dashboard-exit)
-        (should (equal asked '("Exit alpha? ")))
-        (should-not exited)
-        (setq answer t)
-        (agent-dashboard-exit)
         (should (equal exited (list (list 'with-skills session))))
         (agent-dashboard-exit-without-skills)
-        (should (equal (car exited) (list 'without session)))
-        (should (string-search "without its before-exit skills"
-                               (car asked)))))))
+        (should (equal (car exited) (list 'without session)))))))
+
+;;;; Marked sessions
+
+(ert-deftest agent-dashboard-test-mark-keys-mark-and-unmark ()
+  "A mark shows at the start of the line, moves on, and outlasts a redraw."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50))
+          (third (agent-dashboard-test--session "gamma" :state 'busy)))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-mark)
+      (should (eq (tabulated-list-get-id) second))
+      (agent-dashboard-mark)
+      (should (equal (agent-dashboard-test--marked-lines) '("alpha" "beta")))
+      (should (string-search "2 marked" (agent-dashboard--mode-line)))
+      (agent-dashboard--draw)
+      (should (equal (agent-dashboard-test--marked-lines) '("alpha" "beta")))
+      (should (eq (get-text-property (point-min) 'face) 'agent-dashboard-mark))
+      (should-not (buffer-modified-p))
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-unmark)
+      (should (equal (agent-dashboard-test--marked-lines) '("beta")))
+      (should (equal agent-dashboard--marked (list second)))
+      (agent-dashboard-unmark-all)
+      (should-not (agent-dashboard-test--marked-lines))
+      (should-not agent-dashboard--marked)
+      (should-not (string-search "marked" (agent-dashboard--mode-line)))
+      (should (buffer-live-p third)))))
+
+(ert-deftest agent-dashboard-test-mark-is-lost-with-the-line ()
+  "A session that ends, or that the list leaves out, is no longer marked."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting))
+          (second (agent-dashboard-test--session "beta" :state 'waiting)))
+      (let ((agent-hide-snoozed-sessions t))
+        (agent-dashboard-test--open))
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-mark)
+      (agent-dashboard-test--goto second)
+      (agent-dashboard-mark)
+      (with-current-buffer first
+        (setq agent--snoozed t))
+      (agent-dashboard--draw)
+      (should (equal agent-dashboard--marked (list second)))
+      (let ((agent-session-being-replaced t)
+            (kill-buffer-query-functions nil))
+        (kill-buffer second))
+      (agent-dashboard--draw)
+      (should-not agent-dashboard--marked))))
+
+(ert-deftest agent-dashboard-test-exit-key-exits-the-marked-sessions ()
+  "With sessions marked, the exit key exits them all and not the one at point."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50))
+          (third (agent-dashboard-test--session "gamma" :state 'busy))
+          (exited nil))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-mark)
+      (agent-dashboard-mark)
+      (should (eq (tabulated-list-get-id) third))
+      (cl-letf (((symbol-function 'agent-exit)
+                 (lambda () (push (current-buffer) exited))))
+        (agent-test-helper-with-messages messages
+          (agent-dashboard-exit)
+          (should (string-search "Exiting 2 sessions" messages))))
+      (should (equal (reverse exited) (list first second)))
+      (should-not agent-dashboard--marked)
+      (should-not (agent-dashboard-test--marked-lines)))))
+
+(ert-deftest agent-dashboard-test-exit-stops-at-a-session-that-fails ()
+  "An error from one session leaves those after it marked and not exited."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50))
+          (exited nil))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-mark)
+      (agent-dashboard-mark)
+      (cl-letf (((symbol-function 'agent-exit)
+                 (lambda ()
+                   (when (eq (current-buffer) second)
+                     (user-error "It cannot be exited"))
+                   (push (current-buffer) exited))))
+        (should-error (agent-dashboard-exit) :type 'user-error))
+      (should (equal exited (list first)))
+      (should (equal agent-dashboard--marked (list second))))))
+
+(ert-deftest agent-dashboard-test-snooze-key-snoozes-the-marked-sessions ()
+  "With sessions marked, the snooze key asks once and snoozes those awake."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50 :snoozed t))
+          (third (agent-dashboard-test--session "gamma" :state 'busy))
+          (asked 0))
+      (agent-dashboard-test--open)
+      (dolist (session (list first second))
+        (agent-dashboard-test--goto session)
+        (agent-dashboard-mark))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (cl-incf asked) "")))
+        (agent-dashboard-toggle-snooze))
+      (should (= asked 1))
+      (should (agent-session-snoozed-p first))
+      (should (agent-session-snoozed-p second))
+      (should-not (agent-session-snoozed-p third))
+      (dolist (session (list first second))
+        (agent-dashboard-test--goto session)
+        (agent-dashboard-mark))
+      (agent-dashboard-toggle-snooze)
+      (should-not (agent-session-snoozed-p first))
+      (should-not (agent-session-snoozed-p second))
+      (should-not agent-dashboard--marked))))
+
+(ert-deftest agent-dashboard-test-reply-goes-to-the-marked-sessions ()
+  "With sessions marked, one reply is written for them and sent to each."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50))
+          (third (agent-dashboard-test--session "gamma" :state 'waiting
+                                                :changed 500)))
+      (let ((dashboard (agent-dashboard-test--open)))
+        (agent-dashboard-test--goto first)
+        (agent-dashboard-mark)
+        (agent-dashboard-mark)
+        (agent-dashboard-reply)
+        (should (string-search "Reply to 2 sessions" header-line-format))
+        (insert "Go on.")
+        (agent-test-helper-with-messages messages
+          (agent-compose-send)
+          (should (string-search "Sent to 2 sessions" messages)))
+        (should (equal (sort (mapcar #'cdr agent-dashboard-test--sent)
+                             (lambda (a b)
+                               (string< (buffer-name a) (buffer-name b))))
+                       (list first second)))
+        (should (equal (mapcar #'car agent-dashboard-test--sent)
+                       '("Go on." "Go on.")))
+        (should (buffer-live-p third))
+        (with-current-buffer dashboard
+          (should-not agent-dashboard--marked))))))
+
+(ert-deftest agent-dashboard-test-reply-stays-for-the-sessions-not-sent-it ()
+  "A reply to several is sent where it can be, and stays for the others alone."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50)))
+      (agent-dashboard-test--say second "assistant" "Shall I push?")
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-mark)
+      (agent-dashboard-mark)
+      (agent-dashboard-reply)
+      (insert "Yes.")
+      (let ((reply (current-buffer)))
+        (agent-dashboard-test--say second "assistant" "Or shall I delete it?")
+        (let ((message (cadr (should-error (agent-compose-send)
+                                           :type 'user-error))))
+          (should (string-search "Sent to alpha" message))
+          (should (string-search "beta has moved on" message)))
+        (should (equal agent-dashboard-test--sent (list (cons "Yes." first))))
+        (should (buffer-live-p reply))
+        (should (equal (buffer-string) "Yes."))
+        (should (equal (mapcar #'car agent-dashboard--reply-targets)
+                       (list second)))
+        (should (string-search "Reply to beta" header-line-format))
+        (agent-compose-send)
+        (should (equal (car agent-dashboard-test--sent) (cons "Yes." second)))
+        (should (= (length agent-dashboard-test--sent) 2))
+        (should-not (buffer-live-p reply))))))
 
 (ert-deftest agent-dashboard-test-new-session-is-like-the-one-at-point ()
   "A new session written from a line takes its backend and its directory."
@@ -1418,18 +1748,19 @@ buffers the test made are killed."
         (agent-dashboard-reply)
         (insert "Half a thought")
         (let ((reply (current-buffer))
-              (basis agent-dashboard--reply-basis))
+              (basis (cdar agent-dashboard--reply-targets)))
           (agent-dashboard-test--say session "assistant" "More.")
           (select-window (get-buffer-window dashboard))
           (agent-dashboard-reply)
           (should (eq (current-buffer) reply))
           (should (equal (buffer-string) "Half a thought"))
-          (should (equal agent-dashboard--reply-basis basis))
+          (should (equal (cdar agent-dashboard--reply-targets) basis))
           (select-window (get-buffer-window dashboard))
           (agent-dashboard-test--goto other)
           (agent-dashboard-reply)
           (should-not (eq (current-buffer) reply))
-          (should (eq agent-dashboard--reply-session other)))))))
+          (should (equal (mapcar #'car agent-dashboard--reply-targets)
+                         (list other))))))))
 
 (ert-deftest agent-dashboard-test-empty-reply-buffer-is-bound-afresh ()
   "A reply buffer left empty is bound to where its session stands now."
@@ -1460,7 +1791,7 @@ buffers the test made are killed."
       (agent-compose-cancel)
       (should (equal (car kill-ring) "Never mind"))
       (should-not agent-dashboard-test--sent)
-      (should-not (agent-dashboard--reply-draft session)))))
+      (should-not (agent-dashboard--reply-draft (list session))))))
 
 ;;;; Answering a dialog
 
