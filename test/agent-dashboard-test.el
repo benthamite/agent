@@ -265,6 +265,19 @@ buffers the test made are killed."
   "Return the status the dashboard would show for SESSION, without faces."
   (substring-no-properties (plist-get (agent-dashboard--row session) :status)))
 
+(defun agent-dashboard-test--read-dialog ()
+  "Let the time pass that a dialog must be in the preview before a key."
+  (with-current-buffer agent-dashboard--preview-buffer-name
+    (should agent-dashboard--preview-dialog-since)
+    (setq agent-dashboard--preview-dialog-since
+          (- agent-dashboard--preview-dialog-since
+             agent-dashboard--read-seconds
+             1))))
+
+(defun agent-dashboard-test--line ()
+  "Return the number of the line point is on in the list, the first being 1."
+  (line-number-at-pos))
+
 (defun agent-dashboard-test--preview ()
   "Return the text the preview shows."
   (with-current-buffer agent-dashboard--preview-buffer-name
@@ -302,7 +315,7 @@ buffers the test made are killed."
                      ("z" . agent-dashboard-toggle-snooze)
                      ("x" . agent-dashboard-exit)
                      ("X" . agent-dashboard-exit-without-skills)
-                     ("c" . agent-dashboard-new-session)
+                     ("c" . agent-new-session)
                      ("o" . agent-dashboard-next-order)
                      ("g" . agent-dashboard-refresh)
                      ("q" . agent-dashboard-quit)))
@@ -393,6 +406,20 @@ buffers the test made are killed."
         (should (equal (plist-get row :options) '("1" "2" "3")))
         (should (eq (get-text-property 0 'face (plist-get row :status))
                     'agent-dashboard-dialog))))))
+
+(ert-deftest agent-dashboard-test-status-of-a-dialog-leaves-its-options-out ()
+  "The line of a dialog says what it asks, not the options it offers."
+  (agent-dashboard-test--with-sessions
+    (let ((session (agent-dashboard-test--session
+                    "alpha" :state 'waiting
+                    :screen "Push to main?\n\n❯ 1. Yes, and bypass\n  2. No")))
+      (should (equal (agent-dashboard-test--status session)
+                     "Dialog: Push to main?"))
+      (should (equal (plist-get (agent-dashboard--row session) :options)
+                     '("1" "2")))
+      (agent-dashboard-test--show-screen session "❯ 1. Yes\n  2. No")
+      (should (equal (agent-dashboard-test--status session)
+                     "Dialog: ❯ 1. Yes · 2. No")))))
 
 (ert-deftest agent-dashboard-test-status-says-why-a-session-was-not-read ()
   "A screen or a transcript that cannot be read shows as such on its line."
@@ -986,6 +1013,15 @@ buffers the test made are killed."
         (should (eq (selected-window) dashboard))
         (agent-dashboard-scroll-preview-back)
         (should (= (window-start window) 1))
+        (should (eq (selected-window) dashboard))
+        (agent-test-helper-with-messages messages
+          (agent-dashboard-scroll-preview-back)
+          (should (string-search "This is where its preview begins" messages)))
+        (dotimes (_ 80)
+          (agent-dashboard-scroll-preview))
+        (agent-test-helper-with-messages messages
+          (agent-dashboard-scroll-preview)
+          (should (string-search "This is where its preview ends" messages)))
         (should (eq (selected-window) dashboard))))))
 
 ;;;; Going to a session and leaving
@@ -1032,6 +1068,89 @@ buffers the test made are killed."
       (should-not (agent-session-snoozed-p session))
       (should-not (string-search "(z)" (buffer-string))))))
 
+(ert-deftest agent-dashboard-test-point-stays-on-the-line-of-a-session-snoozed ()
+  "Snoozing leaves point where the next session comes; unsnoozing follows."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50)))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (should (= (agent-dashboard-test--line) 1))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+        (agent-dashboard-toggle-snooze))
+      (should (equal (agent-dashboard-test--listed) '("beta" "alpha")))
+      (should (= (agent-dashboard-test--line) 1))
+      (should (eq (tabulated-list-get-id) second))
+      (should-not agent-dashboard--released)
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-toggle-snooze)
+      (should (equal (agent-dashboard-test--listed) '("alpha" "beta")))
+      (should (eq (tabulated-list-get-id) first)))))
+
+(ert-deftest agent-dashboard-test-point-follows-a-session-that-moves-by-itself ()
+  "A session that moves in the list without being dealt with keeps point."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50)))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (with-current-buffer first
+        (setq-local agent--session-state 'busy))
+      (agent-dashboard--draw)
+      (should (equal (agent-dashboard-test--listed) '("beta" "alpha")))
+      (should (eq (tabulated-list-get-id) first))
+      (should (buffer-live-p second)))))
+
+(ert-deftest agent-dashboard-test-release-ends-when-the-session-does-not-move ()
+  "A session dealt with that stays where it is keeps point, and is followed later."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5)))
+      (agent-dashboard-test--session "beta" :state 'waiting :changed 50)
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (agent-dashboard--release first)
+      (agent-dashboard--draw)
+      (should (eq (tabulated-list-get-id) first))
+      (should (agent-dashboard--released-p first))
+      (setcdr agent-dashboard--released
+              (- (float-time) agent-dashboard--release-seconds 1))
+      (should-not (agent-dashboard--released-p first))
+      (with-current-buffer first
+        (setq-local agent--session-state 'busy))
+      (agent-dashboard--draw)
+      (should (eq (tabulated-list-get-id) first)))))
+
+(ert-deftest agent-dashboard-test-list-window-fits-the-sessions-that-come ()
+  "The list's window takes a line for each session that comes, from the preview."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "alpha" :state 'waiting)
+    (let* ((dashboard (agent-dashboard-test--open))
+           (window (get-buffer-window dashboard))
+           (preview (get-buffer-window agent-dashboard--preview-buffer-name))
+           (total (+ (window-total-height window)
+                     (window-total-height preview)))
+           (before (window-total-height window)))
+      (should (= before (agent-dashboard--list-lines total)))
+      (dolist (name '("beta" "gamma" "delta" "epsilon"))
+        (agent-dashboard-test--session name :state 'waiting))
+      (agent-dashboard--draw)
+      (should (= (length agent-dashboard--drawn-rows) 5))
+      (should (= (window-total-height window)
+                 (agent-dashboard--list-lines total)))
+      (should (> (window-total-height window) before))
+      (should (= (+ (window-total-height window)
+                    (window-total-height preview))
+                 total))
+      (window-resize window -1)
+      (let ((by-hand (window-total-height window)))
+        (agent-dashboard--draw)
+        (should (= (window-total-height window) by-hand))))))
+
 (ert-deftest agent-dashboard-test-exit-keys-exit-once-confirmed ()
   "The exit keys ask once, then exit the session as the menu's keys do in it."
   (agent-dashboard-test--with-sessions
@@ -1066,13 +1185,31 @@ buffers the test made are killed."
           (agent-new-session-backend nil))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto session)
+      (should (eq (key-binding (kbd "c")) 'agent-new-session))
       (let ((preview (get-buffer-window agent-dashboard--preview-buffer-name)))
-        (agent-dashboard-new-session)
+        (agent-new-session)
         (should (derived-mode-p 'agent-new-session-mode))
         (should (eq (plist-get agent--new-session-context :backend) 'two))
         (should (equal (plist-get agent--new-session-context :directory)
                        "~/repo/other/"))
         (should (eq (window-in-direction 'above) preview))))))
+
+(ert-deftest agent-dashboard-test-open-dashboard-is-set-up-on-reload ()
+  "A dashboard open while the library is loaded again gets what it needs."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "alpha" :state 'waiting)
+    (let ((dashboard (agent-dashboard-test--open)))
+      (kill-local-variable 'agent--new-session-context-function)
+      (kill-local-variable 'agent--compose-display-action-function)
+      (load (expand-file-name "../agent-dashboard.el"
+                              (file-name-directory agent-dashboard-test--file))
+            nil t)
+      (with-current-buffer dashboard
+        (should (eq agent--new-session-context-function
+                    #'agent-dashboard--new-session-context))
+        (should (eq agent--compose-display-action-function
+                    #'agent-dashboard--compose-action))
+        (should (memq #'agent-dashboard--follow-point post-command-hook))))))
 
 (ert-deftest agent-dashboard-test-new-session-on-an-empty-line ()
   "On a line with no session the key is the plain command."
@@ -1080,7 +1217,7 @@ buffers the test made are killed."
     (let ((agent--new-session-backend nil)
           (agent-new-session-backend 'two))
       (agent-dashboard-test--open)
-      (agent-dashboard-new-session)
+      (agent-new-session)
       (should (derived-mode-p 'agent-new-session-mode))
       (should (eq (plist-get agent--new-session-context :backend) 'two))
       (should (equal (plist-get agent--new-session-context :directory)
@@ -1113,6 +1250,26 @@ buffers the test made are killed."
           (should (eq (window-buffer) dashboard))
           (with-current-buffer dashboard
             (should (string-search "working" (buffer-string)))))))))
+
+(ert-deftest agent-dashboard-test-point-stays-on-the-line-of-a-session-replied-to ()
+  "Once a reply is sent, point is on the line where the next session comes."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session "alpha" :state 'waiting
+                                                :changed 5))
+          (second (agent-dashboard-test--session "beta" :state 'waiting
+                                                 :changed 50)))
+      (let ((dashboard (agent-dashboard-test--open)))
+        (agent-dashboard-test--goto first)
+        (should (= (agent-dashboard-test--line) 1))
+        (agent-dashboard-reply)
+        (insert "Go on.")
+        (agent-compose-send)
+        (should (eq (window-buffer) dashboard))
+        (with-current-buffer dashboard
+          (should (equal (agent-dashboard-test--listed) '("beta" "alpha")))
+          (should (eq (tabulated-list-get-id (window-point)) second))
+          (should (= (line-number-at-pos (window-point)) 1)))
+        (should (string-search "# beta" (agent-dashboard-test--preview)))))))
 
 (ert-deftest agent-dashboard-test-reply-is-held-when-the-session-wrote-since ()
   "A reply begun before the session wrote again is not sent the first time."
@@ -1289,10 +1446,83 @@ buffers the test made are killed."
                     :screen agent-dashboard-test--dialog)))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto session)
+      (agent-dashboard-test--read-dialog)
       (agent-test-helper-with-messages messages
         (agent-dashboard-answer "2")
         (should (string-search "Answered alpha with 2" messages)))
       (should (equal agent-dashboard-test--keys (list (cons session "2")))))))
+
+(ert-deftest agent-dashboard-test-digit-waits-until-the-dialog-could-be-read ()
+  "A key pressed as a dialog comes into the preview is not sent, nor held down."
+  (agent-dashboard-test--with-sessions
+    (let ((session (agent-dashboard-test--session
+                    "alpha" :state 'waiting
+                    :screen agent-dashboard-test--dialog)))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto session)
+      (agent-test-helper-with-messages messages
+        (agent-dashboard-answer "1")
+        (should (string-search "then press 1 again" messages)))
+      (should-not agent-dashboard-test--keys)
+      (with-current-buffer agent-dashboard--preview-buffer-name
+        (setq agent-dashboard--preview-dialog-since
+              (- (float-time) (* 0.6 agent-dashboard--read-seconds))))
+      (agent-dashboard-answer "1")
+      (should-not agent-dashboard-test--keys)
+      (with-current-buffer agent-dashboard--preview-buffer-name
+        (should (< (- (float-time) agent-dashboard--preview-dialog-since)
+                   (* 0.5 agent-dashboard--read-seconds))))
+      (agent-dashboard-test--read-dialog)
+      (agent-dashboard-answer "1")
+      (should (equal agent-dashboard-test--keys (list (cons session "1")))))))
+
+(ert-deftest agent-dashboard-test-digit-waits-when-the-preview-was-out-of-sight ()
+  "A dialog in a preview just opened again has to be read again."
+  (agent-dashboard-test--with-sessions
+    (let ((session (agent-dashboard-test--session
+                    "alpha" :state 'waiting
+                    :screen agent-dashboard-test--dialog)))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto session)
+      (agent-dashboard-test--read-dialog)
+      (agent-dashboard--close-preview)
+      (agent-dashboard-scroll-preview)
+      (should (get-buffer-window agent-dashboard--preview-buffer-name))
+      (agent-dashboard-answer "1")
+      (should-not agent-dashboard-test--keys)
+      (agent-dashboard-test--read-dialog)
+      (agent-dashboard-answer "1")
+      (should (equal agent-dashboard-test--keys (list (cons session "1")))))))
+
+(ert-deftest agent-dashboard-test-key-pressed-twice-answers-one-dialog ()
+  "After an answer point is on the next session, whose dialog a key must wait for."
+  (agent-dashboard-test--with-sessions
+    (let ((first (agent-dashboard-test--session
+                  "alpha" :state 'waiting :changed 5
+                  :screen agent-dashboard-test--dialog))
+          (second (agent-dashboard-test--session
+                   "beta" :state 'waiting :changed 50
+                   :screen agent-dashboard-test--dialog)))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto first)
+      (agent-dashboard-test--read-dialog)
+      (cl-letf (((symbol-function 'eat-term-send-string)
+                 (lambda (terminal input)
+                   (push (cons terminal input) agent-dashboard-test--keys)
+                   (with-current-buffer terminal
+                     (erase-buffer)
+                     (setq-local agent--session-state 'busy)))))
+        (agent-dashboard-answer "1")
+        (should (equal agent-dashboard-test--keys (list (cons first "1"))))
+        (should (equal (agent-dashboard-test--listed) '("beta" "alpha")))
+        (should (eq (tabulated-list-get-id) second))
+        (should (string-search "# beta" (agent-dashboard-test--preview)))
+        (agent-dashboard-answer "1")
+        (agent-dashboard-answer "1")
+        (should (equal agent-dashboard-test--keys (list (cons first "1"))))
+        (agent-dashboard-test--read-dialog)
+        (agent-dashboard-answer "1")
+        (should (equal (car agent-dashboard-test--keys) (cons second "1")))))))
 
 (ert-deftest agent-dashboard-test-digit-waits-until-the-dialog-was-shown ()
   "With the preview closed, the first press opens it and sends nothing."
@@ -1308,6 +1538,7 @@ buffers the test made are killed."
         (should (string-search "then press 1 again" messages)))
       (should-not agent-dashboard-test--keys)
       (should (string-search "rm -rf build" (agent-dashboard-test--preview)))
+      (agent-dashboard-test--read-dialog)
       (agent-dashboard-answer "1")
       (should (equal agent-dashboard-test--keys (list (cons session "1")))))))
 
@@ -1319,6 +1550,7 @@ buffers the test made are killed."
                     :screen agent-dashboard-test--dialog)))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto session)
+      (agent-dashboard-test--read-dialog)
       (agent-dashboard-test--show-screen
        session "Delete the repository?\n\n❯ 1. Yes\n  2. No")
       (agent-dashboard-answer "1")
@@ -1328,6 +1560,7 @@ buffers the test made are killed."
       (should (string-search "Dialog: Delete the repository?"
                              (with-current-buffer agent-dashboard--buffer-name
                                (buffer-string))))
+      (agent-dashboard-test--read-dialog)
       (agent-dashboard-answer "1")
       (should (equal agent-dashboard-test--keys (list (cons session "1")))))))
 
@@ -1342,10 +1575,12 @@ buffers the test made are killed."
                    :screen agent-dashboard-test--dialog)))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto first)
+      (agent-dashboard-test--read-dialog)
       (should (agent-dashboard--goto-session second))
       (agent-dashboard-answer "3")
       (should-not agent-dashboard-test--keys)
       (should (string-search "# beta" (agent-dashboard-test--preview)))
+      (agent-dashboard-test--read-dialog)
       (agent-dashboard-answer "3")
       (should (equal agent-dashboard-test--keys (list (cons second "3")))))))
 
@@ -1375,6 +1610,7 @@ buffers the test made are killed."
                     :screen agent-dashboard-test--dialog)))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto session)
+      (agent-dashboard-test--read-dialog)
       (agent-dashboard-answer-yes)
       (should (equal (car agent-dashboard-test--keys) (cons session "1")))
       (agent-dashboard-answer-no)

@@ -127,6 +127,54 @@ Leave the compose buffer current, as the command does."
                               header-line-format))
       (should-not agent-new-session-test--started))))
 
+(ert-deftest agent-new-session-test-buffer-says-what-its-session-is-like ()
+  "A buffer that stands for other sessions says where a new one would run."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (setq-local agent--new-session-context-function
+                  (lambda ()
+                    (list :backend 'two :directory "~/repo/other/"
+                          :selection nil)))
+      (agent-new-session)
+      (should (equal agent--new-session-context
+                     '(:backend two :directory "~/repo/other/"
+                                :selection nil)))
+      (should (string-match-p "\\`New Two session in ~/repo/other/\\.  "
+                              header-line-format))
+      (agent--compose-hide (current-buffer)))
+    (with-temp-buffer
+      (setq-local agent--new-session-context-function #'ignore)
+      (agent-new-session)
+      (should (equal agent--new-session-context
+                     '(:backend one :directory "~/repo/project/"
+                                :selection nil))))))
+
+(ert-deftest agent-new-session-test-buffer-says-where-a-compose-buffer-shows ()
+  "A buffer with a layout of its own says how a compose buffer is shown."
+  (agent-new-session-test--with-backends
+    (delete-other-windows)
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((origin (selected-window)))
+        (setq-local agent--compose-display-action-function
+                    (lambda ()
+                      '((display-buffer-in-direction) (direction . above))))
+        (agent-new-session)
+        (should (eq (window-in-direction 'below) origin))
+        (agent--compose-hide (current-buffer))
+        (select-window origin)
+        (setq-local agent--compose-display-action-function #'ignore)
+        (agent-new-session)
+        (should (eq (window-in-direction 'above) origin))
+        (agent--compose-hide (current-buffer))
+        (select-window origin)
+        (setq-local agent--compose-display-action-function
+                    (lambda () (ert-fail "asked though an action was given")))
+        (agent--compose-show (get-buffer agent--new-session-buffer-name)
+                             '((display-buffer-in-direction)
+                               (direction . above)))
+        (should (eq (window-in-direction 'below) origin))))))
+
 (defconst agent-new-session-test--keys
   '(("C-c C-c" . agent-compose-send)
     ("C-c C-k" . agent-compose-cancel)

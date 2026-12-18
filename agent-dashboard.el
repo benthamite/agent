@@ -42,7 +42,10 @@
 ;; Two guards keep a key pressed in the list from answering what was
 ;; never read.  A reply is sent only while its session is where it was
 ;; when the reply was begun, and a dialog is answered only while it
-;; reads as the preview shows it.
+;; reads as the preview shows it and has been there for a moment.
+;;
+;; A session that has been dealt with leaves the place of those that
+;; need the user, and point stays on its line, where the next one comes.
 
 ;;; Code:
 
@@ -100,6 +103,17 @@ read it.")
 (defconst agent-dashboard--follow-delay 0.1
   "Seconds of idleness after which the preview follows point.")
 
+(defconst agent-dashboard--read-seconds 0.75
+  "Seconds a dialog must have been in the preview before a key answers it.
+The time runs from when the preview began to show the dialog, and again
+from each key refused for it, so that a key pressed twice, or held down,
+never answers a dialog that has only just come into sight.")
+
+(defconst agent-dashboard--release-seconds 10
+  "Seconds for which point does not follow a session just dealt with.
+See `agent-dashboard--release'.  A session takes a moment to show what a
+key sent to it did, so the time covers that moment and little more.")
+
 (defconst agent-dashboard--prompt-lines 12
   "Lines of a session's last prompt that the preview shows at most.")
 
@@ -135,6 +149,14 @@ changed state last first, and `started' the one that was started last.")
 (defvar-local agent-dashboard--follow-timer nil
   "The timer that has the preview follow point in this dashboard buffer.")
 
+(defvar-local agent-dashboard--released nil
+  "The session just dealt with from this dashboard buffer, and when.
+A cons of the session buffer and a float time, or nil.  See
+`agent-dashboard--release'.")
+
+(defvar-local agent-dashboard--fitted-rows nil
+  "How many sessions the list had when its window was last given its size.")
+
 (defvar agent-dashboard--transcripts (make-hash-table :test #'eq :weakness 'key)
   "What was last read of each session's transcript, by session buffer.
 Each value is as `agent-dashboard--transcript' returns it.")
@@ -144,6 +166,11 @@ Each value is as `agent-dashboard--transcript' returns it.")
 
 (defvar-local agent-dashboard--preview-dialog nil
   "The text of the dialog this preview buffer shows, or nil.")
+
+(defvar-local agent-dashboard--preview-dialog-since nil
+  "When this preview buffer began to show its dialog, as a float time.
+A key refused for the dialog starts the time again.  Nil when the buffer
+shows no dialog.  See `agent-dashboard--read-seconds'.")
 
 (defvar-local agent-dashboard--preview-turn nil
   "The turn this preview buffer shows, or nil.
@@ -184,7 +211,7 @@ while the session still stands there.")
 (keymap-set agent-dashboard-mode-map "z" #'agent-dashboard-toggle-snooze)
 (keymap-set agent-dashboard-mode-map "x" #'agent-dashboard-exit)
 (keymap-set agent-dashboard-mode-map "X" #'agent-dashboard-exit-without-skills)
-(keymap-set agent-dashboard-mode-map "c" #'agent-dashboard-new-session)
+(keymap-set agent-dashboard-mode-map "c" #'agent-new-session)
 (keymap-set agent-dashboard-mode-map "o" #'agent-dashboard-next-order)
 (keymap-set agent-dashboard-mode-map "g" #'agent-dashboard-refresh)
 (keymap-set agent-dashboard-mode-map "q" #'agent-dashboard-quit)
@@ -199,21 +226,38 @@ A digit answers the dialog on its screen with that option, and
 \\[agent-dashboard-answer-yes] and \\[agent-dashboard-answer-no] with the option that says Yes or No.
 \\[agent-dashboard-toggle-snooze] snoozes or unsnoozes it.
 \\[agent-dashboard-exit] exits it, and \\[agent-dashboard-exit-without-skills] exits it without its before-exit skills.
-\\[agent-dashboard-new-session] writes the first prompt of a new session like it.
+\\[agent-new-session] writes the first prompt of a new session like it.
 \\[agent-dashboard-scroll-preview] and \\[agent-dashboard-scroll-preview-back] scroll its preview, or open it.
 
 \\[agent-dashboard-next-order] lists the sessions in the next order, \\[agent-dashboard-refresh] draws the
 list again and \\[agent-dashboard-quit] leaves it.
 
+Once a session is replied to, answered, snoozed or exited, point stays
+on its line, where the next session comes.
+
 \\{agent-dashboard-mode-map}"
   (setq tabulated-list-padding 1
         tabulated-list-sort-key nil
         mode-line-process '(:eval (agent-dashboard--mode-line)))
-  (setq-local revert-buffer-function #'agent-dashboard--revert)
+  (hl-line-mode 1)
+  (agent-dashboard--setup))
+
+(defun agent-dashboard--setup ()
+  "Give the current buffer what a dashboard buffer needs besides its mode.
+That is its local settings, its hooks and its timer.  A compose buffer
+opened from it goes below the preview, and a new session written from it
+is like the one at point, whether `agent-new-session' is called by its
+key here or from the menu.  This runs when the mode is turned on, and
+again in an open dashboard when this library is loaded again, as an
+update does: each setting is then made once more and the timer replaced."
+  (setq-local revert-buffer-function #'agent-dashboard--revert
+              agent--compose-display-action-function
+              #'agent-dashboard--compose-action
+              agent--new-session-context-function
+              #'agent-dashboard--new-session-context)
   (add-hook 'post-command-hook #'agent-dashboard--follow-point nil t)
   (add-hook 'kill-buffer-hook #'agent-dashboard--teardown nil t)
   (add-hook 'change-major-mode-hook #'agent-dashboard--cancel-timer nil t)
-  (hl-line-mode 1)
   (agent-dashboard--install-timer))
 
 ;;;###autoload
@@ -350,11 +394,19 @@ It gives the first two lines of the dialog that say something."
       label)))
 
 (defun agent-dashboard--card-lines (card)
-  "Return the lines of dialog text CARD that say something, each on one line.
+  "Return the lines of dialog text CARD that say what it asks, each on one line.
 A blank line says nothing, and neither does one with no letter or digit,
-such as a rule."
-  (seq-filter (lambda (line) (string-match-p "[[:alnum:]]" line))
-              (mapcar #'agent-dashboard--one-line (split-string card "\n"))))
+such as a rule.  The numbered options are left out, since the preview
+shows them, unless the dialog has no other line."
+  (let ((lines (seq-filter (lambda (line) (string-match-p "[[:alnum:]]" line))
+                           (mapcar #'agent-dashboard--one-line
+                                   (split-string card "\n")))))
+    (or (seq-remove #'agent-dashboard--option-line-p lines)
+        lines)))
+
+(defun agent-dashboard--option-line-p (line)
+  "Return non-nil when LINE of a dialog is one of its numbered options."
+  (string-match-p "\\`[^[:alnum:]]*[0-9]+\\.[ \t]" line))
 
 (defun agent-dashboard--one-line (text)
   "Return TEXT on one line, each run of whitespace in it made one space."
@@ -521,6 +573,7 @@ each window that shows it, and the preview is brought up to date."
     (agent-dashboard--drop-lost-sort-key)
     (tabulated-list-init-header)
     (agent-dashboard--print)
+    (agent-dashboard--fit-list)
     (agent-dashboard--update-preview)))
 
 (defun agent-dashboard--format (rows tasks)
@@ -528,7 +581,7 @@ each window that shows it, and the preview is brought up to date."
 TASKS non-nil adds the column of the tasks that sessions work on."
   (vconcat
    (list (list "State" 14 #'agent-dashboard--state-before-p)
-         (list "For" 4 #'agent-dashboard--age-before-p :right-align t)
+         (list "For" 5 #'agent-dashboard--age-before-p :right-align t)
          (list "Session"
                (agent-dashboard--width rows #'agent-dashboard--session-cell
                                        12 44)
@@ -623,6 +676,7 @@ marked again, since printing from a timer runs no command that would."
     (tabulated-list-print)
     (goto-char (agent-dashboard--place-position place))
     (mapc #'agent-dashboard--restore-view views)
+    (agent-dashboard--forget-release)
     (when (bound-and-true-p hl-line-mode)
       (save-excursion
         (goto-char (agent-dashboard--point))
@@ -650,10 +704,40 @@ line it started at unless that would leave its point out of sight."
     (set-window-point window (agent-dashboard--place-position place))))
 
 (defun agent-dashboard--place (position)
-  "Return where POSITION is in the list: its session, its line and its column."
+  "Return where POSITION is in the list: its session, its line and its column.
+The session is nil for one just dealt with, which point does not follow;
+see `agent-dashboard--release'."
   (save-excursion
     (goto-char position)
-    (list (tabulated-list-get-id) (line-number-at-pos) (current-column))))
+    (let ((session (tabulated-list-get-id)))
+      (list (unless (agent-dashboard--released-p session) session)
+            (line-number-at-pos)
+            (current-column)))))
+
+(defun agent-dashboard--release (session)
+  "Note that SESSION was dealt with from the dashboard, when that is open.
+A session replied to, answered, snoozed or exited leaves the place of
+those that need the user.  So point does not follow SESSION the next
+time the list moves it: point stays on its line, where the next session
+comes.  That holds for `agent-dashboard--release-seconds', in case
+SESSION does not move at all."
+  (when-let* ((buffer (get-buffer agent-dashboard--buffer-name)))
+    (with-current-buffer buffer
+      (setq agent-dashboard--released (cons session (float-time))))))
+
+(defun agent-dashboard--released-p (session)
+  "Return non-nil while point is not to follow SESSION, just dealt with."
+  (and session
+       (eq session (car agent-dashboard--released))
+       (< (- (float-time) (cdr agent-dashboard--released))
+          agent-dashboard--release-seconds)))
+
+(defun agent-dashboard--forget-release ()
+  "Forget the session just dealt with once point is no longer on it.
+Point then follows it again like any other."
+  (unless (eq (tabulated-list-get-id (agent-dashboard--point))
+              (car agent-dashboard--released))
+    (setq agent-dashboard--released nil)))
 
 (defun agent-dashboard--place-position (place)
   "Return the position that PLACE has in the list as it is now.
@@ -856,23 +940,54 @@ session takes a moment to show."
 (defun agent-dashboard--show-preview ()
   "Show the preview of the session at point below the list.
 The selected window is the one that shows the list.  Return the window
-of the preview."
-  (let ((buffer (agent-dashboard--preview-buffer)))
-    (unless (get-buffer-window buffer 'visible)
-      (display-buffer buffer (agent-dashboard--preview-action)))
+of the preview.  A dialog in a preview that was out of sight is in the
+preview from now, whatever it showed before."
+  (let* ((buffer (agent-dashboard--preview-buffer))
+         (shown (get-buffer-window buffer 'visible)))
+    (unless shown
+      (display-buffer buffer (agent-dashboard--preview-action))
+      (setq agent-dashboard--fitted-rows (length agent-dashboard--drawn-rows)))
     (agent-dashboard--update-preview)
+    (unless shown
+      (agent-dashboard--preview-read-again))
     (get-buffer-window buffer 'visible)))
 
 (defun agent-dashboard--preview-action ()
   "Return how the preview is shown: below the selected window, the list's.
-The list keeps the lines its sessions take, and no more than 45 percent
-of the window; the preview takes the rest."
-  (let* ((total (window-total-height))
-         (list-lines (max 6 (min (+ 3 (length agent-dashboard--drawn-rows))
-                                 (floor (* total 0.45))))))
+The list keeps the lines `agent-dashboard--list-lines' gives it of the
+window; the preview takes the rest."
+  (let ((total (window-total-height)))
     `((display-buffer-reuse-window display-buffer-below-selected)
-      (window-height . ,(max 4 (- total list-lines)))
+      (window-height . ,(max 4 (- total (agent-dashboard--list-lines total))))
       (inhibit-same-window . t))))
+
+(defun agent-dashboard--list-lines (total)
+  "Return how many of TOTAL lines the list's window takes beside the preview.
+Those its sessions take, with its header, its mode line and a line to
+spare; no fewer than 6 and no more than 45 percent of TOTAL."
+  (max 6 (min (+ 3 (length agent-dashboard--drawn-rows))
+              (floor (* total 0.45)))))
+
+(defun agent-dashboard--fit-list ()
+  "Give the list's window the lines its sessions take, when their number changed.
+Only while the preview is the window right below the list's, as the
+dashboard lays the two out: they then share the lines they have between
+them as they did when the preview was opened.  Windows laid out
+otherwise are left as they are, and so is a size given by hand, until a
+session comes or goes."
+  (let ((rows (length agent-dashboard--drawn-rows)))
+    (unless (eql rows agent-dashboard--fitted-rows)
+      (setq agent-dashboard--fitted-rows rows)
+      (when-let* ((window (get-buffer-window (current-buffer) 'visible))
+                  (below (window-next-sibling window))
+                  ((window-combined-p window))
+                  ((eq (window-buffer below)
+                       (get-buffer agent-dashboard--preview-buffer-name))))
+        (adjust-window-trailing-edge
+         window
+         (- (agent-dashboard--list-lines (+ (window-total-height window)
+                                            (window-total-height below)))
+            (window-total-height window)))))))
 
 (defun agent-dashboard--preview-buffer ()
   "Return the preview buffer, making it when there is none."
@@ -906,7 +1021,7 @@ Percent signs are doubled, since a header line reads them as constructs."
             " answer a dialog, "
             "\\[agent-dashboard-toggle-snooze] snooze, "
             "\\[agent-dashboard-exit] exit, "
-            "\\[agent-dashboard-new-session] new, "
+            "\\[agent-new-session] new, "
             "\\[agent-dashboard-next-order] order, "
             "\\[agent-dashboard-scroll-preview] scroll this"))))
 
@@ -950,10 +1065,20 @@ when TEXT is what the buffer has."
         (insert text)
         (set-window-start window (point-min))
         (set-window-point window (point-min)))))
-  (setq agent-dashboard--preview-session (plist-get row :buffer)
-        agent-dashboard--preview-dialog (plist-get row :dialog)
-        agent-dashboard--preview-turn turn
+  (agent-dashboard--preview-note-dialog (plist-get row :buffer)
+                                        (plist-get row :dialog))
+  (setq agent-dashboard--preview-turn turn
         agent-dashboard--preview-shown text))
+
+(defun agent-dashboard--preview-note-dialog (session dialog)
+  "Record that the current preview buffer shows DIALOG of SESSION.
+DIALOG is the text of the dialog on the screen of SESSION, or nil.  A
+dialog the buffer did not show until now is in the preview from now."
+  (unless (and (eq session agent-dashboard--preview-session)
+               (equal dialog agent-dashboard--preview-dialog))
+    (setq agent-dashboard--preview-dialog-since (and dialog (float-time))))
+  (setq agent-dashboard--preview-session session
+        agent-dashboard--preview-dialog dialog))
 
 (defun agent-dashboard--replace-text (text)
   "Make TEXT the text of the current buffer by changing only what differs.
@@ -975,13 +1100,26 @@ left as it is, with the markers in it."
         (length a)
       (1- (abs difference)))))
 
-(defun agent-dashboard--preview-shows-p (session dialog)
-  "Return non-nil when the preview in sight shows DIALOG as that of SESSION.
-DIALOG is the text of a dialog and SESSION a session buffer."
+(defun agent-dashboard--preview-read-p (session dialog)
+  "Return non-nil when the preview has shown DIALOG of SESSION long enough.
+DIALOG is the text of a dialog and SESSION a session buffer.  Long
+enough to have been read is `agent-dashboard--read-seconds', with the
+preview in sight."
   (when-let* ((window (agent-dashboard--preview-window)))
     (with-current-buffer (window-buffer window)
       (and (eq agent-dashboard--preview-session session)
-           (equal agent-dashboard--preview-dialog dialog)))))
+           (equal agent-dashboard--preview-dialog dialog)
+           agent-dashboard--preview-dialog-since
+           (>= (- (float-time) agent-dashboard--preview-dialog-since)
+               agent-dashboard--read-seconds)))))
+
+(defun agent-dashboard--preview-read-again ()
+  "Count the time the preview has shown its dialog from now.
+For a key that was refused: the next is taken only after the same time."
+  (when-let* ((buffer (get-buffer agent-dashboard--preview-buffer-name)))
+    (with-current-buffer buffer
+      (when agent-dashboard--preview-dialog
+        (setq agent-dashboard--preview-dialog-since (float-time))))))
 
 (defun agent-dashboard--preview-content (row)
   "Return what the preview shows for ROW, or for no session when ROW is nil.
@@ -1135,17 +1273,29 @@ A full time is an ISO 8601 string that gives a date and a time of day."
 
 (defun agent-dashboard-scroll-preview (&optional back)
   "Scroll the preview of the session at point, or open it when it is closed.
-BACK non-nil scrolls it back."
+BACK non-nil scrolls it back.  At an end of the preview, say that it is
+one."
   (interactive)
   (if-let* ((window (agent-dashboard--preview-window)))
       (with-selected-window window
-        (condition-case nil
-            (if back
-                (scroll-down-command)
-              (scroll-up-command))
-          (beginning-of-buffer (message "This is where its preview begins"))
-          (end-of-buffer (message "This is where its preview ends"))))
+        (unless (agent-dashboard--scroll back)
+          (message (if back
+                       "This is where its preview begins"
+                     "This is where its preview ends"))))
     (agent-dashboard--show-preview)))
+
+(defun agent-dashboard--scroll (back)
+  "Scroll the selected window by a screen, back when BACK is non-nil.
+Return non-nil when the window then starts elsewhere.  It does not at an
+end of its buffer, where Emacs signals an error or, in a terminal whose
+buffer begins with hidden text, as rendered Markdown does, does nothing."
+  (let ((start (window-start)))
+    (condition-case nil
+        (if back
+            (scroll-down-command)
+          (scroll-up-command))
+      ((beginning-of-buffer end-of-buffer) nil))
+    (/= (window-start) start)))
 
 (defun agent-dashboard-scroll-preview-back ()
   "Scroll the preview of the session at point back, or open it when closed."
@@ -1201,12 +1351,14 @@ The preview closes, so that the session has the room the list had."
 (defun agent-dashboard-toggle-snooze ()
   "Snooze the session at point, or unsnooze it when it is snoozed.
 A snooze is for the hours you give, or with none until you end it, as
-with `agent-toggle-snooze'."
+with `agent-toggle-snooze'.  Point stays on the line of a session it
+snoozes, where the next one comes, and goes with one it unsnoozes."
   (interactive)
-  (let ((session (agent-dashboard--session-at-point)))
-    (agent-toggle-snooze session
-                         (unless (agent-session-snoozed-p session)
-                           (agent--read-snooze-hours)))
+  (let* ((session (agent-dashboard--session-at-point))
+         (snoozed (agent-session-snoozed-p session)))
+    (agent-toggle-snooze session (unless snoozed (agent--read-snooze-hours)))
+    (unless snoozed
+      (agent-dashboard--release session))
     (agent-dashboard--draw)))
 
 (defun agent-dashboard-exit (&optional without-skills)
@@ -1223,6 +1375,7 @@ does, running none of its before-exit skills."
         (if without-skills
             (agent-exit-without-skills)
           (agent-exit)))
+      (agent-dashboard--release session)
       (agent-dashboard--redraw t))))
 
 (defun agent-dashboard-exit-without-skills ()
@@ -1230,25 +1383,21 @@ does, running none of its before-exit skills."
   (interactive)
   (agent-dashboard-exit t))
 
-(defun agent-dashboard-new-session ()
-  "Write the first prompt of a new session like the one at point.
-The session will run the backend of the one at point, in its directory;
-both can be changed in the buffer that opens, as with
-`agent-new-session'.  On a line with no session this is that command."
-  (interactive)
-  (let ((session (agent-dashboard--session-at-point t)))
-    (agent--compose-new-session
-     (if session
-         (with-current-buffer session
-           (agent--new-session-default-context))
-       (agent--new-session-default-context))
-     (agent-dashboard--compose-action))))
+(defun agent-dashboard--new-session-context ()
+  "Return where a session like the one at point would run, or nil.
+For `agent--new-session-context-function', which makes `agent-new-session'
+in the dashboard write the first prompt of a session with the backend
+and the directory of the one at point.  Nil, on a line with no session,
+leaves both to that command."
+  (when-let* ((session (agent-dashboard--session-at-point t)))
+    (with-current-buffer session
+      (agent--new-session-default-context))))
 
 (defun agent-dashboard--compose-action ()
   "Return how a buffer to write in is shown from the dashboard, or nil.
-It goes below the preview when that is in sight, so that the list and
-what is being answered stay where they are.  Nil leaves it to
-`agent--compose-show'."
+For `agent--compose-display-action-function' too.  The buffer goes below
+the preview when that is in sight, so that the list and what is being
+answered stay where they are.  Nil leaves it to `agent--compose-show'."
   (when-let* ((window (agent-dashboard--preview-window)))
     `((display-buffer-reuse-window display-buffer-in-direction)
       (window . ,window)
@@ -1274,8 +1423,7 @@ the buffer."
   (interactive)
   (let ((session (agent-dashboard--session-at-point)))
     (agent-dashboard--draw)
-    (agent--compose-show (agent-dashboard--reply-buffer session)
-                         (agent-dashboard--compose-action))))
+    (agent--compose-show (agent-dashboard--reply-buffer session))))
 
 (defun agent-dashboard--reply-buffer (session)
   "Return the buffer in which a reply to SESSION is written.
@@ -1348,6 +1496,7 @@ reply is bound to where it stands now, so that sending again sends it."
     (when-let* ((refusal (agent-reply-as-user text session)))
       (user-error "Not sent to %s: %s" (agent-display-name session) refusal))
     (agent--compose-done (current-buffer))
+    (agent-dashboard--release session)
     (agent-dashboard--redraw t)
     (message "Sent to %s" (agent-display-name session))))
 
@@ -1369,19 +1518,23 @@ what is new."
   "Answer the dialog on the screen of the session at point with option KEY.
 KEY is the digit of the option, as a string; interactively, the key
 pressed.  The key is sent only when the dialog reads now as the preview
-shows it.  Otherwise the preview is opened, or brought up to date, and
-the key is to be pressed again once the dialog has been read."
+shows it, and has been in the preview for a moment.  Otherwise the
+preview is opened, or brought up to date, and the key is to be pressed
+again once the dialog has been read; a key pressed twice, or held down,
+therefore answers one dialog and no more.  Point stays on the line of
+the session answered, where the next one comes."
   (interactive (list (string (event-basic-type last-command-event))))
   (let* ((session (agent-dashboard--session-at-point))
          (dialog (agent-dashboard--dialog-now session)))
     (unless (member key (plist-get dialog :options))
       (user-error "The dialog of %s has no option %s"
                   (agent-display-name session) key))
-    (if (agent-dashboard--preview-shows-p
+    (if (agent-dashboard--preview-read-p
          session (agent-dashboard--dialog-card dialog))
         (agent-dashboard--send-answer session key)
       (agent-dashboard--draw)
       (agent-dashboard--show-preview)
+      (agent-dashboard--preview-read-again)
       (message "Read the dialog of %s in the preview, then press %s again"
                (agent-display-name session) key))))
 
@@ -1399,6 +1552,7 @@ again so that it no longer says there is one."
 (defun agent-dashboard--send-answer (session key)
   "Send KEY, the digit of an option, to the dialog of SESSION and say so."
   (agent-session-send-key session key)
+  (agent-dashboard--release session)
   (agent-dashboard--redraw t)
   (message "Answered %s with %s" (agent-display-name session) key))
 
@@ -1452,11 +1606,11 @@ LABELS is an alist of each option's digit to its label."
   (seq-filter (lambda (entry) (string-match-p regexp (cdr entry))) labels))
 
 ;; A dashboard that is open while the package is loaded again, as an
-;; update does, gets the timer of the code just loaded.
+;; update does, is set up by the code just loaded.
 (when-let* ((buffer (get-buffer agent-dashboard--buffer-name)))
   (with-current-buffer buffer
     (when (derived-mode-p 'agent-dashboard-mode)
-      (agent-dashboard--install-timer))))
+      (agent-dashboard--setup))))
 
 (provide 'agent-dashboard)
 ;;; agent-dashboard.el ends here

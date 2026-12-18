@@ -2447,6 +2447,13 @@ signals an error to leave it as it is.")
     (window-height . 0.3))
   "How a compose buffer is shown when its command names no other way.")
 
+(defvar-local agent--compose-display-action-function nil
+  "Function that says how a compose buffer opened from this buffer is shown.
+It is called with no argument, in the buffer the command that opens the
+compose buffer was called from, and returns a `display-buffer' action,
+or nil for `agent--compose-display-action'.  A buffer whose windows have
+a layout of their own, such as the dashboard, sets it.")
+
 (defvar-keymap agent-compose-mode-map
   :doc "Keymap for `agent-compose-mode'.")
 
@@ -2485,9 +2492,14 @@ Text that is not blank is put on the kill ring first."
 
 (defun agent--compose-show (buffer &optional action)
   "Show compose BUFFER and select its window.
-ACTION is a `display-buffer' action, which defaults to
-`agent--compose-display-action'."
-  (pop-to-buffer buffer (or action agent--compose-display-action)))
+ACTION is a `display-buffer' action.  It defaults to what the function
+in `agent--compose-display-action-function' returns in the current
+buffer, and without one to `agent--compose-display-action'."
+  (pop-to-buffer buffer
+                 (or action
+                     (and agent--compose-display-action-function
+                          (funcall agent--compose-display-action-function))
+                     agent--compose-display-action)))
 
 (defun agent--compose-hide (buffer)
   "Take compose BUFFER off every window that shows it, and keep it.
@@ -2586,14 +2598,25 @@ session will run unless the buffer holds a draft written for another.
 ACTION is as for `agent--compose-show'."
   (agent--compose-show (agent--new-session-buffer context) action))
 
+(defvar-local agent--new-session-context-function nil
+  "Function that says where a session started from this buffer would run.
+It is called with no argument and returns a context, as
+`agent--new-session-context' describes, or nil to leave it to the
+buffer's own backend and directory.  A buffer that stands for other
+sessions, such as the dashboard, sets it.")
+
 (defun agent--new-session-default-context ()
   "Return where a session started from the current buffer would run.
-See `agent--new-session-context'.  No account is chosen."
-  (let ((backend (agent--new-session-default-backend)))
-    (list :backend backend
-          :directory (or (agent--ambient-directory backend)
-                         (agent--session-source-directory default-directory))
-          :selection nil)))
+See `agent--new-session-context'.  No account is chosen.  A buffer says
+where itself with `agent--new-session-context-function'."
+  (or (and agent--new-session-context-function
+           (funcall agent--new-session-context-function))
+      (let ((backend (agent--new-session-default-backend)))
+        (list :backend backend
+              :directory (or (agent--ambient-directory backend)
+                             (agent--session-source-directory
+                              default-directory))
+              :selection nil))))
 
 (defun agent--new-session-default-backend ()
   "Return the backend `agent-new-session' offers in the current buffer.
