@@ -2758,7 +2758,8 @@ interactively."
                                                fork)
   "Start the Claude Code session described by SESSION; return its buffer.
 SESSION is an `agent-session'.  INITIAL-PROMPT is passed to the Claude
-CLI as the opening user message.  RESUME-ID resumes that session id.
+CLI as the opening user message, as text whatever it begins with; see
+`agent-claude--prompt-arguments'.  RESUME-ID resumes that session id.
 FORK non-nil adds `--fork-session' to a resume.  The session account
 is bound as `agent-account--starting' by `agent-start-session' so
 environment hooks see it at spawn time.
@@ -2786,7 +2787,7 @@ since exited would otherwise send the session's status elsewhere."
                        (list "attach" attach-id)
                      (append (when resume-id (list "--resume" resume-id))
                              (when fork (list "--fork-session"))
-                             (when initial-prompt (list initial-prompt)))))
+                             (agent-claude--prompt-arguments initial-prompt))))
          (buffer (let ((claude-code-program-switches
                         (unless attach-id claude-code-program-switches)))
                    (agent-claude--start-with-overrides
@@ -2799,6 +2800,23 @@ since exited would otherwise send the session's status elsewhere."
       (agent-claude--record-session-id buffer resume-id))
     (agent--set-session buffer session)
     buffer))
+
+(defun agent-claude--prompt-arguments (prompt)
+  "Return the CLI arguments that make PROMPT the session's first message.
+They are \"--\" and PROMPT, or nil when PROMPT is nil.  After \"--\" the
+CLI takes every argument as text, so a PROMPT that begins with a dash is
+not read as an option, which the CLI would refuse to start with.  They
+go last: a switch added later belongs before the \"--\", where
+`agent-claude--split-prompt' lets its callers put it.
+
+With the vterm terminal PROMPT is quoted for the shell, because
+claude-code.el joins the arguments of a vterm session into one shell
+command without quoting them.  The eat terminal passes each argument to
+the program as it is."
+  (when prompt
+    (list "--" (if (eq claude-code-terminal-backend 'vterm)
+                   (shell-quote-argument prompt)
+                 prompt))))
 
 (defun agent-claude--conversation-resume-id (session resume-id fork)
   "Return the id to resume for RESUME-ID, recording it in SESSION.
@@ -2860,16 +2878,36 @@ SWITCHES are extra CLI switches.  A nil DIR or INSTANCE keeps the
 upstream ambient behavior for that value.  This is the ONLY place that
 rebinds the private `claude-code--directory' and
 `claude-code--prompt-for-instance-name'; never add new `cl-letf' calls
-against claude-code.el elsewhere."
-  (let ((orig-directory (symbol-function 'claude-code--directory))
-        (orig-prompt (symbol-function 'claude-code--prompt-for-instance-name)))
+against claude-code.el elsewhere.
+
+When SWITCHES end in a first prompt, claude-code.el's auto mode switch,
+which it adds after SWITCHES, is added here before the prompt instead:
+after the prompt's \"--\" the CLI would take it as text."
+  (let* ((orig-directory (symbol-function 'claude-code--directory))
+         (orig-prompt (symbol-function 'claude-code--prompt-for-instance-name))
+         (parts (agent-claude--split-prompt switches))
+         (auto (and (cdr parts) claude-code--auto-mode-enabled))
+         (claude-code--auto-mode-enabled
+          (and (not (cdr parts)) claude-code--auto-mode-enabled)))
     (cl-letf (((symbol-function 'claude-code--directory)
                (lambda () (or dir (funcall orig-directory))))
               ((symbol-function 'claude-code--prompt-for-instance-name)
                (lambda (prompt-dir existing &optional force-prompt)
                  (or instance
                      (funcall orig-prompt prompt-dir existing force-prompt)))))
-      (claude-code--start nil switches nil t))))
+      (claude-code--start nil
+                          (if auto
+                              (append (car parts) '("--enable-auto-mode")
+                                      (cdr parts))
+                            switches)
+                          nil t))))
+
+(defun agent-claude--split-prompt (switches)
+  "Return SWITCHES as a cons of the switches and the first prompt's arguments.
+The cdr is the \"--\" that `agent-claude--prompt-arguments' adds and what
+follows it, or nil when SWITCHES has none."
+  (let ((prompt (member "--" switches)))
+    (cons (take (- (length switches) (length prompt)) switches) prompt)))
 
 (defun agent-claude--session-identity (buffer)
   "Return the session id of the Claude session in BUFFER.
@@ -3195,10 +3233,15 @@ START is `claude-code--start'.  Agent's status line and hooks reach the
 session through a single `--settings' switch.  Claude Code honors only
 the last `--settings', so one the user already passes, in
 `claude-code-program-switches' or EXTRA-SWITCHES, is removed and its
-settings are merged into the file passed instead."
+settings are merged into the file passed instead.
+
+A first prompt at the end of EXTRA-SWITCHES stays last and is never read
+for a switch: the `--settings' switch goes before its \"--\", after which
+the CLI takes everything as text."
   (if (not agent-claude-use-session-settings)
       (apply start arg extra-switches rest)
-    (let* ((user-value (or (agent-claude--settings-switch-value extra-switches)
+    (let* ((parts (agent-claude--split-prompt extra-switches))
+           (user-value (or (agent-claude--settings-switch-value (car parts))
                            (agent-claude--settings-switch-value
                             claude-code-program-switches)))
            (file (agent-claude--session-settings-file
@@ -3207,8 +3250,9 @@ settings are merged into the file passed instead."
            (claude-code-program-switches
             (agent-claude--remove-settings-switch claude-code-program-switches)))
       (apply start arg
-             (append (agent-claude--remove-settings-switch extra-switches)
-                     (list "--settings" file))
+             (append (agent-claude--remove-settings-switch (car parts))
+                     (list "--settings" file)
+                     (cdr parts))
              rest))))
 
 (defun agent-claude--settings-switch-value (switches)

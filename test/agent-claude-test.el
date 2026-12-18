@@ -2298,10 +2298,121 @@ Run the hook as session UUID with state files in STATUS-DIR."
             (should (equal captured-dir "/tmp/project/"))
             (should (equal captured-instance "fix"))
             (should (equal captured-switches
-                           '("--resume" "abc" "--fork-session" "continue")))
+                           '("--resume" "abc" "--fork-session" "--" "continue")))
             (should (equal captured-account "work"))
             (should (eq (agent-session buffer) session))))
       (kill-buffer buffer))))
+
+;;;;; The first prompt
+
+(defconst agent-claude-test--prompts
+  '("continue"
+    "- fix this\n- and that"
+    "--settings /etc/passwd"
+    "-p"
+    "$(echo no) `echo no` 'single' \"double\" ; & | > /dev/null \\ *"
+    "/brief"
+    "  spaces   kept  ")
+  "First prompts that must reach the CLI as the text they are.")
+
+(ert-deftest agent-claude-test-first-prompt-follows-a-separator ()
+  "A first prompt is passed after \"--\", whatever it begins with."
+  (dolist (prompt agent-claude-test--prompts)
+    (should (equal (agent-claude--prompt-arguments prompt) (list "--" prompt))))
+  (should-not (agent-claude--prompt-arguments nil)))
+
+(ert-deftest agent-claude-test-first-prompt-survives-the-vterm-shell ()
+  "With the vterm terminal a first prompt comes through the shell unchanged.
+claude-code.el joins the program and its switches with spaces and has a
+shell run the result, which is what the command here does with a program
+that prints its arguments."
+  (let ((claude-code-terminal-backend 'vterm))
+    (dolist (prompt agent-claude-test--prompts)
+      (let ((command (concat "sh -c 'printf \"%s\\0\" \"$@\"' sh "
+                             (mapconcat #'identity
+                                        (agent-claude--prompt-arguments prompt)
+                                        " "))))
+        (should (equal (with-temp-buffer
+                         (call-process "/bin/sh" nil t nil "-c" command)
+                         (split-string (buffer-string) "\0" t))
+                       (list "--" prompt)))))))
+
+(ert-deftest agent-claude-test-split-prompt ()
+  "The switches and the first prompt's arguments are told apart."
+  (should (equal (agent-claude--split-prompt '("--resume" "abc" "--" "-x"))
+                 '(("--resume" "abc") "--" "-x")))
+  (should (equal (agent-claude--split-prompt '("--resume" "abc"))
+                 '(("--resume" "abc"))))
+  (should (equal (agent-claude--split-prompt nil) '(nil))))
+
+(ert-deftest agent-claude-test-session-settings-go-before-the-first-prompt ()
+  "Agent's `--settings' precedes the prompt, which is not read for a switch."
+  (agent-claude-test--with-session-dir
+    (let ((plain (cdr (agent-claude-test--start-switches '("--resume" "abc")))))
+      (dolist (prompt agent-claude-test--prompts)
+        (should (equal (cdr (agent-claude-test--start-switches
+                             (list "--resume" "abc" "--" prompt)))
+                       (append plain (list "--" prompt))))))))
+
+(ert-deftest agent-claude-test-auto-mode-switch-goes-before-the-first-prompt ()
+  "claude-code.el's auto mode switch is not left to follow a first prompt."
+  (let ((claude-code--auto-mode-enabled t)
+        seen)
+    (cl-letf (((symbol-function 'claude-code--start)
+               (lambda (_arg switches &rest _)
+                 (setq seen (cons claude-code--auto-mode-enabled switches)))))
+      (agent-claude--start-with-overrides "/tmp/" "one"
+                                          '("--resume" "abc" "--" "-hello"))
+      (should (equal seen '(nil "--resume" "abc" "--enable-auto-mode"
+                                "--" "-hello")))
+      (agent-claude--start-with-overrides "/tmp/" "one" '("--resume" "abc"))
+      (should (equal seen '(t "--resume" "abc")))
+      (let ((claude-code--auto-mode-enabled nil))
+        (agent-claude--start-with-overrides "/tmp/" "one" '("--" "-hello"))
+        (should (equal seen '(nil "--" "-hello")))))))
+
+(define-error 'agent-claude-test--terminal "Terminal arguments captured")
+
+(defun agent-claude-test--terminal-switches (prompt)
+  "Return the arguments a new session's terminal is made with for PROMPT.
+`claude-code--start' runs for real, with agent's settings advice around
+it, up to the point where it makes the terminal."
+  (let ((claude-code-program-switches '("--chrome"))
+        (claude-code--auto-mode-enabled t)
+        (agent-claude-use-session-settings t)
+        (advised (advice-member-p #'agent-claude--start-with-session-settings
+                                  'claude-code--start)))
+    (unless advised
+      (advice-add 'claude-code--start :around
+                  #'agent-claude--start-with-session-settings))
+    (unwind-protect
+        (cl-letf (((symbol-function 'claude-code--term-make)
+                   (lambda (_backend _name _program &optional switches)
+                     (signal 'agent-claude-test--terminal (list switches)))))
+          (condition-case caught
+              (agent-claude--start-with-overrides
+               temporary-file-directory "first-prompt-test"
+               (append '("--resume" "abc")
+                       (agent-claude--prompt-arguments prompt)))
+            (agent-claude-test--terminal (cadr caught))))
+      (unless advised
+        (advice-remove 'claude-code--start
+                       #'agent-claude--start-with-session-settings)))))
+
+(ert-deftest agent-claude-test-first-prompt-is-the-last-terminal-argument ()
+  "Every switch reaches the terminal before \"--\", and the prompt after it."
+  (agent-claude-test--with-session-dir
+    (dolist (prompt agent-claude-test--prompts)
+      (let* ((switches (agent-claude-test--terminal-switches prompt))
+             (options (butlast switches 2)))
+        (should (equal (last switches 2) (list "--" prompt)))
+        (should-not (member "--" options))
+        (should (equal (take 3 options) '("--chrome" "--resume" "abc")))
+        (should (member "--enable-auto-mode" options))
+        (should (file-exists-p (cadr (member "--settings" options))))))
+    (let ((switches (agent-claude-test--terminal-switches nil)))
+      (should-not (member "--" switches))
+      (should (equal (last switches) '("--enable-auto-mode"))))))
 
 (ert-deftest agent-claude-test-start-session-attaches-background-session ()
   "Attach to a resumed session that is still running in the background.
