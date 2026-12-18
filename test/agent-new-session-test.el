@@ -111,7 +111,7 @@ Leave the compose buffer current, as the command does."
   (should (commandp 'agent-start-new-session)))
 
 (ert-deftest agent-new-session-test-opens-a-buffer-and-asks-nothing ()
-  "The command shows an empty buffer that names what it will start."
+  "The command shows an empty buffer whose header gives only the keys."
   (agent-new-session-test--with-backends
     (with-temp-buffer
       (agent-new-session)
@@ -122,8 +122,7 @@ Leave the compose buffer current, as the command does."
       (should (equal agent--new-session-context
                      '(:backend one :directory "~/repo/project/"
                                 :selection nil)))
-      (should (string-match-p "\\`New One session in ~/repo/project/\\.  "
-                              header-line-format))
+      (should (string-prefix-p "C-c C-c start" header-line-format))
       (should-not agent-new-session-test--started))))
 
 (ert-deftest agent-new-session-test-buffer-says-what-its-session-is-like ()
@@ -138,8 +137,6 @@ Leave the compose buffer current, as the command does."
       (should (equal agent--new-session-context
                      '(:backend two :directory "~/repo/other/"
                                 :selection nil)))
-      (should (string-match-p "\\`New Two session in ~/repo/other/\\.  "
-                              header-line-format))
       (agent--compose-hide (current-buffer)))
     (with-temp-buffer
       (setq-local agent--new-session-context-function #'ignore)
@@ -199,19 +196,10 @@ turned on, so the keys are looked up in the keymap that binds them."
            (let ((map (copy-keymap agent-new-session-mode-map)))
              (set-keymap-parent map nil)
              map)))
-      (let ((header (agent--new-session-header
-                     '(:backend one :directory "~/repo/" :selection nil))))
+      (let ((header (agent--new-session-header)))
         (should-not (string-search "M-x" header))
         (dolist (binding agent-new-session-test--keys)
           (should (string-search (car binding) header)))))))
-
-(ert-deftest agent-new-session-test-header-doubles-percent-signs ()
-  "A directory with a percent sign shows as it is in the header line."
-  (agent-new-session-test--with-backends
-    (let ((header (agent--new-session-header
-                   '(:backend one :directory "~/50%/" :selection nil))))
-      (should (string-search "~/50%%/" header))
-      (should-not (string-search "%" (string-replace "%%" "" header))))))
 
 (ert-deftest agent-new-session-test-backend-offered ()
   "The backend is the option's, else the session's, else the first registered."
@@ -240,10 +228,11 @@ turned on, so the keys are looked up in the keymap that binds them."
                  (lambda (_) '("work"))))
         (agent-new-session-set-account "work"))
       (should (equal (plist-get agent--new-session-context :selection) "work"))
-      (agent-new-session-next-backend)
+      (agent-test-helper-with-messages messages
+        (agent-new-session-next-backend)
+        (should (string-search "New Two session in ~/repo/project/" messages)))
       (should (eq (plist-get agent--new-session-context :backend) 'two))
       (should-not (plist-get agent--new-session-context :selection))
-      (should (string-match-p "\\`New Two session" header-line-format))
       (agent-new-session-next-backend)
       (should (eq (plist-get agent--new-session-context :backend) 'one)))))
 
@@ -308,21 +297,23 @@ turned on, so the keys are looked up in the keymap that binds them."
                      (setq offered (all-completions "" table))
                      answer)))
           (setq answer "work")
-          (call-interactively #'agent-new-session-set-account)
+          (agent-test-helper-with-messages messages
+            (call-interactively #'agent-new-session-set-account)
+            (should (string-search " as work, chosen here" messages)))
           (should (equal offered
                          (list agent--new-session-own-account "pool" "work")))
           (should (equal (plist-get agent--new-session-context :selection)
                          "work"))
-          (should (string-search " as work, chosen here." header-line-format))
           (setq answer agent--new-session-own-account)
-          (call-interactively #'agent-new-session-set-account)
+          (agent-test-helper-with-messages messages
+            (call-interactively #'agent-new-session-set-account)
+            (should (string-search " as pool" messages)))
           (should-not (plist-get agent--new-session-context :selection))
-          (should (string-search " as pool." header-line-format))
           (should-error (agent-new-session-set-account "nope")
                         :type 'user-error))))))
 
 (ert-deftest agent-new-session-test-account-label ()
-  "The header names the directory's rule, else the selection, else the default."
+  "The label is the directory's rule, else the selection, else the default."
   (agent-new-session-test--with-backends
     (let ((context '(:backend one :directory "~/repo/project/" :selection nil))
           (accounts nil) (rule nil) (current nil))
@@ -687,7 +678,6 @@ is looked at, and it reports the end of the turn as `idle-prompt'."
               (should (equal agent--new-session-context
                              '(:backend two :directory "~/repo/project/"
                                         :selection nil)))
-              (should (string-match-p "\\`New Two session" header-line-format))
               (should (eq agent--compose-send-function
                           #'agent--new-session-send)))))))))
 

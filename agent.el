@@ -2684,7 +2684,8 @@ back in a compose buffer.")
 (define-derived-mode agent-new-session-mode agent-compose-mode "Agent-New"
   "Mode for writing the first prompt of a new session.
 See `agent-new-session', which opens the buffer."
-  (setq agent--compose-send-function #'agent--new-session-send))
+  (setq agent--compose-send-function #'agent--new-session-send
+        header-line-format (agent--new-session-header)))
 
 ;;;###autoload
 (defun agent-new-session ()
@@ -2693,11 +2694,11 @@ A buffer opens below the selected window for the prompt.  Nothing is
 asked: the session will run `agent-new-session-backend', which you set,
 or without it the backend of the session this is called from, else the
 first one registered; in the directory a session started from
-here runs in; under the account that directory gets.  The header line
-names all three, and in the buffer
+here runs in; under the account that directory gets.  In the buffer
 \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] takes
 the next backend, \\[agent-new-session-set-directory] another directory
-and \\[agent-new-session-set-account] another account or pool.
+and \\[agent-new-session-set-account] another account or pool; the echo
+area then names all three.
 
 \\<agent-compose-mode-map>\\[agent-compose-send] starts the session with
 the text as its first prompt, out of sight: the windows stay as they are
@@ -2775,27 +2776,13 @@ is made ready for a session in CONTEXT."
   (with-current-buffer buffer
     (agent-new-session-mode)
     (erase-buffer)
-    (agent--new-session-set-context context)))
+    (setq agent--new-session-context context)))
 
-(defun agent--new-session-set-context (context)
-  "Make CONTEXT where the current compose buffer's session will run.
-The header line names it."
-  (setq agent--new-session-context context
-        header-line-format (agent--new-session-header context)))
-
-(defun agent--new-session-header (context)
-  "Return the header line of a compose buffer for a session in CONTEXT.
-Percent signs are doubled, since a header line reads them as constructs."
-  (let ((account (agent--new-session-account-label context)))
-    (string-replace
-     "%" "%%"
-     (concat
-      (format "New %s session in %s%s.  "
-              (agent--backend-name (plist-get context :backend))
-              (abbreviate-file-name (plist-get context :directory))
-              (if account (concat " as " account) ""))
-      (substitute-command-keys
-       "\\<agent-compose-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\[agent-compose-attach-image] image, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account")))))
+(defun agent--new-session-header ()
+  "Return the header line of a compose buffer for a new session.
+It gives the keys alone, so that a window of ordinary width shows them all."
+  (substitute-command-keys
+   "\\<agent-compose-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\[agent-compose-attach-image] image, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account"))
 
 (defun agent--backend-name (backend)
   "Return the name BACKEND goes by in text: its label, else its symbol."
@@ -2804,7 +2791,7 @@ Percent signs are doubled, since a header line reads them as constructs."
       (symbol-name backend)))
 
 (defun agent--new-session-account-label (context)
-  "Return how the header names the account of a session in CONTEXT.
+  "Return how the account of a session in CONTEXT is named to the user.
 That is the account or pool chosen in the buffer, marked as chosen, else
 the one the directory gets: the one its rule names, else the current
 selection, else the backend's default.  A pool is named and not routed,
@@ -2842,11 +2829,21 @@ Signal a `user-error' in a buffer that is not writing a new session."
 
 (defun agent--new-session-change (&rest changes)
   "Apply CHANGES to where the current compose buffer's session will run.
-CHANGES is a plist of the keys `agent--new-session-context' describes."
+CHANGES is a plist of the keys `agent--new-session-context' describes.
+The echo area says what the session will be, as the header line does not."
   (let ((context (copy-sequence (agent--new-session-current-context))))
     (while changes
       (setq context (plist-put context (pop changes) (pop changes))))
-    (agent--new-session-set-context context)))
+    (setq agent--new-session-context context)
+    (message "%s" (agent--new-session-description context))))
+
+(defun agent--new-session-description (context)
+  "Return a sentence that says what session CONTEXT describes."
+  (let ((account (agent--new-session-account-label context)))
+    (format "New %s session in %s%s"
+            (agent--backend-name (plist-get context :backend))
+            (abbreviate-file-name (plist-get context :directory))
+            (if account (concat " as " account) ""))))
 
 (defun agent-new-session-set-directory (directory)
   "Make the session being written run in DIRECTORY.
@@ -3018,10 +3015,10 @@ new one."
       (agent-new-session-mode)
       (erase-buffer)
       (insert (plist-get kept :text))
-      (agent--new-session-set-context
-       (list :backend (plist-get kept :backend)
-             :directory (plist-get kept :directory)
-             :selection (plist-get kept :selection))))
+      (setq agent--new-session-context
+            (list :backend (plist-get kept :backend)
+                  :directory (plist-get kept :directory)
+                  :selection (plist-get kept :selection))))
     buffer))
 
 ;;;; Tab bar
