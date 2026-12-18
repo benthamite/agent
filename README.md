@@ -45,7 +45,7 @@ Dependencies: Emacs 30 or later, `transient`, and `consult` for the core package
   (agent-codex-mode 1))
 ```
 
-Run `M-x agent-menu` for the unified command menu, or bind it directly:
+Run `M-x agent-menu` for the unified command menu, in which `n` starts a session from its first prompt and `d` opens the dashboard of open sessions, or bind it directly:
 
 ```emacs-lisp
 (keymap-global-set "H-e" #'agent-menu)

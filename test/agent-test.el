@@ -5573,16 +5573,17 @@ Such a key breaks the whole menu when it opens, not at definition."
 (ert-deftest agent-test-menu-binds-the-unified-commands ()
   "Bind every unified session command in the static layout."
   (let ((keys (agent-test--menu-keys)))
-    (dolist (key '("l" "o" "r" "s" "b" "a l" "a u" "n" "X" "-a" "-c" "-w"
+    (dolist (key '("l" "o" "r" "s" "b" "a l" "a u" "n" "d" "X" "-a" "-c" "-w"
                    "g s" "g r" "g d"
                    "t ." "t r" "p c" "p i" "p a"))
       (should (member key keys)))
-    (dolist (key '("O" "b s" "H" "F" "U" "-x" "-A" "T" "K" "f" "S" "d" "m" "g" "t"
+    (dolist (key '("O" "b s" "H" "F" "U" "-x" "-A" "T" "K" "f" "S" "m" "g" "t"
                    "." "e" "N" "B" "L" "u" "a" "c" "p" "i" "b n"
                    "t a" "t c" "t o"))
       (should-not (member key keys))))
   (dolist (binding '(("o" . agent-resume)
                      ("n" . agent-new-session)
+                     ("d" . agent-dashboard)
                      ("g r" . agent-restore-sessions)
                      ("g s" . agent-save-session-group)
                      ("g d" . agent-delete-session-group)
@@ -7947,6 +7948,23 @@ held back.  The session's own reasons come first."
         (setq-local agent--session-started-at 9999.0)
         (agent--inherit-session-variables (current-buffer) inheritance)
         (should (= agent--session-started-at 1234.5))))))
+
+(ert-deftest agent-test-last-message-is-the-last-of-its-role ()
+  "The last message of a role joins the parts its transcript entry has."
+  (let ((messages '((:role "user" :text "First" :time "t1")
+                    (:role "assistant" :text "Answer" :time "t2")
+                    (:role "user" :text "Second" :time "t3")
+                    (:role "user" :text "[image]" :time "t3")
+                    (:role "tool" :text "ls" :time "t4"))))
+    (should (equal (agent--last-message messages "user")
+                   '(:text "Second\n[image]" :timestamp "t3")))
+    (should (equal (agent--last-message messages "assistant")
+                   '(:text "Answer" :timestamp "t2")))
+    (should (equal (agent--last-reply messages)
+                   (agent--last-message messages "assistant")))
+    (should-not (agent--last-message '((:role "tool" :text "ls" :time "t1"))
+                                     "user"))
+    (should-not (agent--last-message nil "assistant"))))
 
 (ert-deftest agent-test-only-known-senders-call-agent-submit ()
   "No function of the package submits a prompt past the anger lock by mistake.

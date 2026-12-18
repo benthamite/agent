@@ -53,6 +53,7 @@
 (autoload 'agent-act-on-linear-issue "agent-org-linear" nil t)
 (autoload 'agent-setup-snippet-keys "agent-snippet" nil t)
 (autoload 'agent-report "agent-report" nil t)
+(autoload 'agent-dashboard "agent-dashboard" nil t)
 (autoload 'agent-setup "agent-setup" nil t)
 (autoload 'agent-slack-context "agent-slack")
 (autoload 'agent-slack-resume-context "agent-slack")
@@ -3828,28 +3829,33 @@ time, and never whole."
 
 (defun agent--last-reply (messages)
   "Return the last assistant message in MESSAGES as a reply plist, or nil.
-MESSAGES are as a `:session-history' function returns them.  The
-assistant messages just before it with the same time come from the same
-transcript entry, and are joined to it."
-  (let* ((reversed (reverse messages))
+The plist is as `agent--last-message' returns it."
+  (agent--last-message messages "assistant"))
+
+(defun agent--last-message (messages role)
+  "Return the last message of ROLE in MESSAGES as a plist, or nil.
+MESSAGES are as a `:session-history' function returns them, and ROLE is
+\"user\" or \"assistant\".  The plist has `:text' and `:timestamp', the
+time the transcript records for the message.  The messages of ROLE just
+before it with the same time come from the same transcript entry, and
+are joined to it."
+  (let* ((of-role-p (lambda (message)
+                      (equal (plist-get message :role) role)))
          (tail (seq-drop-while (lambda (message)
-                                 (not (agent--assistant-message-p message)))
-                               reversed)))
+                                 (not (funcall of-role-p message)))
+                               (reverse messages))))
     (when tail
       (let* ((time (plist-get (car tail) :time))
              (parts (seq-take-while (lambda (message)
-                                      (and (agent--assistant-message-p message)
-                                           (equal (plist-get message :time) time)))
+                                      (and (funcall of-role-p message)
+                                           (equal (plist-get message :time)
+                                                  time)))
                                     tail)))
         (list :text (string-join (nreverse (mapcar (lambda (message)
                                                      (plist-get message :text))
                                                    parts))
                                  "\n")
               :timestamp time)))))
-
-(defun agent--assistant-message-p (message)
-  "Return non-nil when history MESSAGE is prose the agent wrote."
-  (equal (plist-get message :role) "assistant"))
 
 (defun agent-session-reply-status (buffer)
   "Return the status the last reply in session BUFFER ends with, or nil.
@@ -7485,6 +7491,7 @@ when it is not installed."
     ("s" "select" agent-select-session)
     ("o" "open" agent-resume)
     ("w" "waiting" agent-jump-to-waiting)
+    ("d" "dashboard" agent-dashboard)
     ("l" "log" agent-history)
     ""
     "Session groups"

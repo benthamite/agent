@@ -689,13 +689,15 @@ when a spinner shows.  `:writing' is the text of the message just above
 the status, unwrapped, which the transcript lacks while it is being
 written, or nil.  `:card' is the text of a dialog, a picker or a notice
 that takes input, or nil.  `:options' lists as strings the digits that
-choose among the card's options.  `:box' is non-nil when SCREEN shows
-the input box.  `:input' is the text in the input box, typed or
-inserted but not yet submitted, or nil.  `:dialog' is non-nil when the
-card is a dialog or picker shown in place of the input box, recognized
-by its numbered options or its key hint: text typed then would go to it
-as keystrokes, not to the prompt.  A card under an input box, such as a
-notice, and a screen with nothing recognized are not dialogs.
+choose among the card's options, and `:labels' is an alist of each such
+digit of a dialog to the label its option shows.  `:box' is non-nil when
+SCREEN shows the input box.  `:input' is the text in the input box,
+typed or inserted but not yet submitted, or nil.  `:dialog' is non-nil
+when the card is a dialog or picker shown in place of the input box,
+recognized by its numbered options or its key hint: text typed then
+would go to it as keystrokes, not to the prompt.  A card under an input
+box, such as a notice, and a screen with nothing recognized are not
+dialogs.
 
 A screen with no input box always has a card, by the rules of
 `agent-claude-cli-screen-panel'.  A notice with no options takes no input
@@ -705,10 +707,12 @@ and is dropped."
          (start (plist-get panel :start)))
     (if (plist-get panel :dialog)
         (let* ((card (append (seq-subseq lines start) nil))
-               (options (agent-claude-cli--screen-options card)))
+               (labels (agent-claude-cli--screen-option-labels card))
+               (options (mapcar #'car labels)))
           (list :box nil
                 :card (string-join card "\n")
                 :options options
+                :labels labels
                 :dialog (and (or options
                                  (seq-some
                                   (lambda (line)
@@ -878,18 +882,23 @@ list, and it is a guess: only the transcript has the real line breaks."
               previous-blank blank)))
     (string-trim text)))
 
-(defun agent-claude-cli--screen-options (lines)
-  "Return the digits choosing among the options of a dialog in LINES.
-Options come after any content the dialog shows between dashed rules,
-such as a file with numbered steps of its own."
-  (let (options)
+(defun agent-claude-cli--screen-option-labels (lines)
+  "Return an alist of the options of a dialog in LINES, digit to label.
+The digit is the key that chooses the option and the label what follows
+it on its line.  Options come after any content the dialog shows between
+dashed rules, such as a file with numbered steps of its own.  A digit
+that shows twice keeps the label it shows first."
+  (let (labels)
     (dolist (line (reverse (seq-take-while
                             (lambda (line)
                               (not (string-prefix-p "╌╌╌" line)))
                             (reverse lines))))
-      (when (string-match agent-claude-cli--screen-option-regexp line)
-        (push (match-string 1 line) options)))
-    (delete-dups (nreverse options))))
+      (when (and (string-match agent-claude-cli--screen-option-regexp line)
+                 (not (assoc (match-string 1 line) labels)))
+        (push (cons (match-string 1 line)
+                    (string-trim (substring line (match-end 0))))
+              labels)))
+    (nreverse labels)))
 
 (defun agent-claude-cli--screen-notice-options (lines)
   "Return the digits choosing among the options of a notice in LINES."

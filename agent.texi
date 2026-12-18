@@ -72,6 +72,7 @@ Commands
 * First-run setup::
 * Bundled skills::
 * Shared commands::
+* Session dashboard::
 * Phone remote control::
 * Reporting bugs and ideas::
 * Branch navigation::
@@ -114,6 +115,8 @@ The package is split into a small backend-agnostic core and focused modules:
 @tab Optional @samp{doom-modeline} integration: the @samp{ai-session} modeline of session buffers@comma{} defined only once @samp{doom-modeline} is loaded
 @item @samp{agent-capture.el}
 @tab Persisted Org prompt capture@comma{} keyed to the session it targets
+@item @samp{agent-dashboard.el}
+@tab The session dashboard: a list of the open sessions with what each waits for@comma{} from which the session at point is replied to@comma{} answered at a dialog@comma{} snoozed or exited@comma{} beside a preview of what it last wrote
 @item @samp{agent-project.el}
 @tab Account-scoped project sources: registry and path-pattern candidates@comma{} model ranking@comma{} and the project prompt for things that carry no directory of their own
 @item @samp{agent-slack.el}
@@ -626,6 +629,9 @@ A session proposes a decision when it needs you. @code{agent-auto-decision-instr
 
 A session decision's answer goes to that session@comma{} and a program's @samp{session} and @samp{send} effects to the session the task records@comma{} or a new one. It is resumed if it is not running@comma{} or started as @code{agent-delegate-tasks} starts one: in either case unattended and snoozed@comma{} after @code{agent-auto-eligible-functions} have been asked with @code{agent-auto-by-hand} non-nil@comma{} so a task that may not run unattended cannot be started this way either@comma{} and only after you approved what it is given (@ref{Unattended task commands, , Unattended task commands}). Starting or resuming it changes no window and leaves point where it was in the task's buffer@comma{} even when that buffer is shown in another window@comma{} and the task's tags are written on its heading wherever point is in the task. The answer is given as a program's prompt@comma{} never as yours@comma{} so the session stays unattended@comma{} and closes through the handover when its turn ends. The message names each question@comma{} what you chose and its instruction@comma{} and for a send the conversation and the exact text you approved@comma{} with the instruction to send it once and nothing else; every other instruction the session has@comma{} as never to send a message to a person@comma{} holds for everything else.
 
+@findex agent-auto-session-task-title
+@code{agent-auto-session-task-title} returns the title of the task a session buffer works on@comma{} or nil when the session is linked to no task@comma{} when its task is gone@comma{} or when the task's file is not open in Emacs. It opens no file@comma{} so a list of sessions can call it each time it is drawn@comma{} as the dashboard does for its column of tasks (@ref{Session dashboard, , Session dashboard}).
+
 @findex agent-auto-task-report
 @code{agent-auto-task-report} tells a program that shows a task what the task waits on@comma{} in short plain text it can put above the task. Called with point on the task's heading@comma{} in the task's buffer or an indirect buffer of it@comma{} it returns what the task's session last reported@comma{} its @samp{AGENT_RESULT}@comma{} on a line @samp{Session reported: RESULT}@comma{} and the questions of an open decision on the task@comma{} on a line @samp{Decision awaiting you: QUESTION}@comma{} or under @samp{Decisions awaiting you:} one to a line@comma{} each after @samp{- =@comma{} when there are several. It returns nil when the task has neither@comma{} and changes nothing. A program that asks for such text through a hook is given it by adding the function to that hook in your configuration@comma{} as in =(add-hook 'some-task-report-functions #'agent-auto-task-report)}.
 
@@ -684,6 +690,7 @@ The @samp{gptel} classifier requests used by backtrace debugging and project ran
 * First-run setup::
 * Bundled skills::
 * Shared commands::
+* Session dashboard::
 * Phone remote control::
 * Reporting bugs and ideas::
 * Branch navigation::
@@ -783,7 +790,7 @@ synchronization.
 @vindex agent-new-session-backend
 The command @code{agent-new-session}@comma{} bound to @samp{n}@comma{} starts a session from its first prompt@comma{} so that you say what the session is for in the act of starting it and never wait for it to come up. It opens a buffer below the selected window@comma{} in which you write the prompt@comma{} and asks nothing. The buffer's header line names what will be started: the backend@comma{} the directory and the account. The backend is that of the session the command was called from. Called from any other buffer it is the backend the command last started@comma{} and before it has started any@comma{} the one @code{agent-new-session-backend} names or@comma{} with that option nil@comma{} the first backend registered. The directory is the one a session started from that buffer runs in. The account is the one that directory gets: the account or pool its rule in @code{agent-account-directory-rules} names@comma{} else the current selection (@ref{Account model, , Account model}). In the buffer@comma{} @samp{C-c C-b} (@code{agent-new-session-next-backend}) takes the next backend@comma{} @samp{C-c C-d} (@code{agent-new-session-set-directory}) another directory@comma{} and @samp{C-c C-a} (@code{agent-new-session-set-account}) another account or pool@comma{} or gives the choice back to the directory. Taking another backend drops an account chosen there@comma{} since accounts belong to a backend; another directory keeps it.
 
-@samp{C-c C-c} (@code{agent-compose-send}) starts the session with the text as its first prompt@comma{} out of sight. The buffer closes@comma{} the windows and point are as they were before you began to write@comma{} and the echo area names the new session@comma{} which is then in the session switcher and the tab bar like any other and fires its ready alert when its first turn ends. With a prefix argument (@samp{C-u C-c C-c}) the session is shown instead@comma{} as a new session used to be. So is one started with no text at all@comma{} which gets no first prompt. A second session in a directory takes a free @samp{new-N} name without asking@comma{} whatever @code{agent-name-sessions-from-summary} says. @samp{C-c C-k} (@code{agent-compose-cancel}) closes the buffer and leaves text that is not blank on the kill ring. Text left unsent in a buffer that only went out of view is still there the next time the command is called@comma{} with the backend@comma{} directory and account it was written for.
+@samp{C-c C-c} (@code{agent-compose-send}) starts the session with the text as its first prompt@comma{} out of sight. The buffer closes@comma{} the windows and point are as they were before you began to write@comma{} and the echo area names the new session@comma{} which is then in the session switcher and the tab bar like any other and fires its ready alert when its first turn ends. The dashboard lists it too@comma{} first of all when its sessions are ordered by their latest start (@ref{Session dashboard, , Session dashboard}). With a prefix argument (@samp{C-u C-c C-c}) the session is shown instead@comma{} as a new session used to be. So is one started with no text at all@comma{} which gets no first prompt. A second session in a directory takes a free @samp{new-N} name without asking@comma{} whatever @code{agent-name-sessions-from-summary} says. @samp{C-c C-k} (@code{agent-compose-cancel}) closes the buffer and leaves text that is not blank on the kill ring. Text left unsent in a buffer that only went out of view is still there the next time the command is called@comma{} with the backend@comma{} directory and account it was written for.
 
 A prompt written there is not lost when the session fails to take it. While the anger lock is active (@ref{Reading and messaging sessions, , Reading and messaging sessions}) nothing is started with a prompt@comma{} which the lock would block@comma{} and the buffer stays as it is. When the session cannot be started@comma{} the buffer is shown again with its text. And a session that ends before its first turn@comma{} because its CLI could not start or was closed at a dialog such as Claude Code's question whether to trust a directory@comma{} gives its prompt back: the text is put in the buffer again@comma{} or in a second one when the first holds a draft by then@comma{} without showing it@comma{} and the echo area says which buffer holds it. A session that waits at such a dialog is announced in the echo area@comma{} as any session started with a prompt is (@ref{Backend registration and display, , Backend registration and display}).
 
@@ -1301,6 +1308,103 @@ Return up to @code{agent-claude-submit-retries} times while the command is still
 sitting there unsubmitted@comma{} since Claude Code occasionally swallows the first
 one; the prompt marker's trailing space is a no-break space under @samp{eat}.
 
+@node Session dashboard
+@section Session dashboard
+
+@findex agent-dashboard
+@findex agent-dashboard-mode
+@vindex agent-dashboard-preview
+The command @code{agent-dashboard}@comma{} bound to @samp{d} in @code{agent-menu}@comma{} lists every open session in the buffer @samp{*agent-dashboard*}@comma{} in the selected window@comma{} so that the sessions can be read and acted on from one place without going to each. It is defined in @samp{agent-dashboard.el}@comma{} which loads when the command is first called. A session started out of sight with @code{agent-new-session} (@ref{Shared commands, , Shared commands}) needs no window of its own for this reason: it is found here.
+
+Each session has a line@comma{} the snoozed ones included@comma{} whatever @code{agent-hide-snoozed-sessions} says:
+
+@multitable {aaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+@headitem Column
+@tab What it shows
+@item State
+@tab @samp{waiting}@comma{} @samp{waiting+bg} (waiting while background work runs)@comma{} @samp{working} or @samp{unknown}@comma{} in the face the session switcher gives that state; @samp{(z)} follows for a snoozed session@comma{} whose line is dimmed
+@item For
+@tab How long the session has been in that state
+@item Session
+@tab The backend's icon and the session's name@comma{} as in the switcher
+@item Account
+@tab The account the session runs under
+@item Task
+@tab The title of the Org task the session works on (@ref{Unattended sessions on tagged tasks, , Unattended sessions on tagged tasks}); the column is there only while some session has one
+@item Status
+@tab What the session waits for@comma{} or is doing@comma{} in one line
+@end multitable
+
+The status is the first of these that applies. A dialog that the session's screen shows in place of its input box@comma{} whatever the state: the word @samp{Dialog:} and the first two lines of the dialog. For a working session@comma{} the status its agent published or the one derived from its activity. Otherwise what the status line of its last reply says: after @samp{Status: waiting on you} what it waits for@comma{} @samp{Done} with what follows it@comma{} @samp{Verify:} with what is pending verification@comma{} or @samp{In progress:} with what comes next. Without a status line@comma{} a status the agent published that is still current@comma{} and last the final line of the last reply. A session whose screen or transcript cannot be read says so in this column@comma{} with the reason. Only a backend that reads its sessions' screens can show a dialog@comma{} which today is Claude Code: a Codex session asks for approvals in the minibuffer and its line never shows one.
+
+@findex agent-dashboard-next-order
+The sessions that need you come first. This order@comma{} @samp{attention}@comma{} puts a session that shows a dialog before one that waits@comma{} then one that waits while background work runs@comma{} one whose state is not known and one that works@comma{} with the snoozed sessions after all the others; among equals@comma{} the one that changed state last comes first. @samp{o} (@code{agent-dashboard-next-order}) takes the next order: by @samp{latest change}@comma{} whatever the state@comma{} and by @samp{latest start}@comma{} which puts the session started last at the top@comma{} so that one just started in the background is the first line. The mode line names the order. Sorting by a column@comma{} with @samp{S} or a click on its heading as in any tabulated list@comma{} holds until @samp{o} is pressed@comma{} which goes back to the order the list had. Point stays on its session when the list is drawn again@comma{} wherever the session moves to@comma{} and the window stays scrolled to where it was.
+
+The list keeps itself current. While a window shows it@comma{} the sessions are looked at every two seconds and the list is drawn again when a line would change@comma{} and every fifteen seconds whatever changed@comma{} since the times advance by themselves. Nothing is read while the list is out of sight. A refresh that fails shows in the mode line until one succeeds.
+
+@findex agent-dashboard-visit
+@findex agent-dashboard-toggle-snooze
+@findex agent-dashboard-exit
+@findex agent-dashboard-exit-without-skills
+@findex agent-dashboard-new-session
+@findex agent-dashboard-refresh
+@findex agent-dashboard-quit
+These keys act on the session at point:
+
+@multitable {aaaaaaaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+@headitem Key
+@tab Command
+@tab What it does
+@item @samp{RET}
+@tab @code{agent-dashboard-visit}
+@tab Goes to the session@comma{} in this window; the preview closes
+@item @samp{r}
+@tab @code{agent-dashboard-reply}
+@tab Opens a buffer to write the session a reply
+@item @samp{0} to @samp{9}
+@tab @code{agent-dashboard-answer}
+@tab Answers the dialog on the session's screen with that option
+@item @samp{y}@comma{} @samp{n}
+@tab @code{agent-dashboard-answer-yes}@comma{} @code{agent-dashboard-answer-no}
+@tab Answer the dialog with the option that says Yes@comma{} or No
+@item @samp{z}
+@tab @code{agent-dashboard-toggle-snooze}
+@tab Snoozes the session@comma{} for the hours you give or until you end it@comma{} or unsnoozes it
+@item @samp{x}
+@tab @code{agent-dashboard-exit}
+@tab Exits the session as @code{agent-exit} does in it@comma{} once you confirm
+@item @samp{X}
+@tab @code{agent-dashboard-exit-without-skills}
+@tab Exits it without its before-exit skills@comma{} once you confirm
+@item @samp{c}
+@tab @code{agent-dashboard-new-session}
+@tab Writes the first prompt of a new session with the backend and directory of this one
+@item @samp{SPC}@comma{} @samp{DEL}
+@tab @code{agent-dashboard-scroll-preview}@comma{} @code{agent-dashboard-scroll-preview-back}
+@tab Scroll the preview@comma{} or open it when it is closed
+@item @samp{g}
+@tab @code{agent-dashboard-refresh}
+@tab Draws the list again
+@item @samp{q}
+@tab @code{agent-dashboard-quit}
+@tab Leaves the dashboard and closes its preview
+@end multitable
+
+Since @samp{n} answers a dialog here@comma{} it does not move to the next line as it does in other lists.
+
+@findex agent-dashboard-scroll-preview
+@findex agent-dashboard-scroll-preview-back
+@findex agent-dashboard-preview-quit
+The preview@comma{} in the buffer @samp{*agent-dashboard-preview*} below the list@comma{} shows the session at point in full@comma{} and follows point. It gives the session's name@comma{} its state and for how long@comma{} its account@comma{} what it is about (the annotation the switcher shows)@comma{} its task and its status; the whole text of a dialog on its screen@comma{} with the digits that answer it; and the end of its conversation@comma{} which is your last prompt@comma{} cut to its first twelve lines@comma{} and the agent's last reply@comma{} whole. A prompt that came after that reply is shown after it@comma{} as not answered yet. The text is rendered with @code{gfm-view-mode} where @samp{markdown-mode} is installed. The preview keeps the place you scrolled it to@comma{} and point and mark in it@comma{} until the session writes again or a dialog comes on its screen@comma{} which is shown from the top. It opens with the list unless @code{agent-dashboard-preview} is nil@comma{} in which case @samp{SPC} opens it; @samp{q} in the preview closes it.
+
+@findex agent-dashboard-reply
+@samp{r} opens a buffer below the preview for a reply@comma{} in which @samp{C-c C-c} sends it and @samp{C-c C-k} gives it up@comma{} leaving its text on the kill ring. A reply that is sent counts as a prompt you typed in the session (@code{agent-reply-as-user}@comma{} @ref{Reading and messaging sessions, , Reading and messaging sessions})@comma{} and is refused for the reasons a reply from the phone page is. It is sent only while the session is where it was when you began to write: if the session has written again since@comma{} taken another prompt@comma{} or begun or ended a turn@comma{} nothing is sent@comma{} the preview shows what is new@comma{} and the reply stays in its buffer@comma{} to be sent with @samp{C-c C-c} again once you have read it. A reply to a session that is working joins the turn it is in@comma{} and what the session writes meanwhile does not hold it. Text begun for a session and left in its buffer is found again by @samp{r} on that session.
+
+@findex agent-dashboard-answer
+@findex agent-dashboard-answer-yes
+@findex agent-dashboard-answer-no
+A digit answers a dialog only when the dialog reads now as the preview shows it. When the preview is closed@comma{} shows another session@comma{} or shows the dialog as it was before it changed@comma{} the key is not sent: the preview opens or is brought up to date@comma{} and the key is to be pressed again once the dialog has been read. A digit that is none of the dialog's options is refused. @samp{y} and @samp{n} send the digit of the option labelled @samp{Yes}@comma{} or @samp{No}@comma{} and nothing more; without such an option@comma{} that of the only option whose label begins with the word. When several options begin with it and none says only that@comma{} as with two different ways of saying yes@comma{} neither key chooses among them and the digit is to be pressed.
+
 @node Phone remote control
 @section Phone remote control
 
@@ -1494,7 +1598,7 @@ A command that starts several sessions in a row@comma{} by calling @code{agent-a
 
 The @code{:send-string} slot inserts text into a session's prompt without submitting it@comma{} @code{:send-return} submits the pending prompt@comma{} and @code{:submit} atomically inserts and submits; the core wrappers @code{agent-send-string}@comma{} @code{agent-send-return}@comma{} and @code{agent-submit} dispatch through these slots and emit the corresponding session events. Sending never displays the session@comma{} even when a backend's slot would: sends also come from timers@comma{} the phone and other programs@comma{} and showing the session then would split whatever window you are working in. A command that wants the session shown@comma{} such as @code{agent-insert-captured-prompt} or @code{agent-process-review-file}@comma{} displays it itself.
 
-The slots that carry the unified session commands are all optional@comma{} and a backend that omits one simply does not support the commands dispatching on it. @code{:resume} resumes a past session@comma{} receiving the command's prefix argument@comma{} and backs @code{agent-resume}. @code{:session-headers} returns a hash table mapping session id to a plist of @code{:session-id}@comma{} @code{:forked-from} and @code{:timestamp}@comma{} called with a session buffer and optionally with the one session whose descendants the caller cares about@comma{} so a backend that keeps every session in one directory can bound its scan; @code{:session-prompt} enriches one such header with the session's @code{:first-prompt}. Together they back the branch check before a kill and the obsolete @code{agent-switch-branch}. @code{:resumable-p} is called with a session id and the account it would be resumed under@comma{} and returns non-nil when there is a conversation to resume; a session id is checked with it before any session is resumed by id@comma{} so that an id with no transcript is refused rather than handed to a CLI that exits at once with @samp{No conversation found}. Claude answers by looking for the transcript under the account's projects directory; Codex does not supply it@comma{} so its ids are not checked. @code{:prepare-fork} makes a session recorded under one directory visible from another@comma{} which is what lets an isolated branch run in a fresh worktree. @code{:session-history} reads a bounded stretch of a session's past conversation for the phone page: it is called with a session buffer@comma{} a byte limit@comma{} and optional byte offsets to read before and after@comma{} and returns nil when the session has no transcript yet. @code{:screen-state} reads what a session's screen shows that the transcript cannot@comma{} for the phone page: called with the screen's text@comma{} it returns a plist of @code{:status}@comma{} @code{:mode}@comma{} @code{:running}@comma{} @code{:writing}@comma{} @code{:card}@comma{} @code{:options}@comma{} @code{:box}@comma{} @code{:input} and @code{:dialog}: @code{:box} is non-nil when the input box shows@comma{} and @code{:dialog} when a card has replaced it@comma{} so that typed text would go to the card. Only Claude supplies these two. @code{:icon-svg} is the SVG source of the backend's icon@comma{} which the phone page shows on each session's card.
+The slots that carry the unified session commands are all optional@comma{} and a backend that omits one simply does not support the commands dispatching on it. @code{:resume} resumes a past session@comma{} receiving the command's prefix argument@comma{} and backs @code{agent-resume}. @code{:session-headers} returns a hash table mapping session id to a plist of @code{:session-id}@comma{} @code{:forked-from} and @code{:timestamp}@comma{} called with a session buffer and optionally with the one session whose descendants the caller cares about@comma{} so a backend that keeps every session in one directory can bound its scan; @code{:session-prompt} enriches one such header with the session's @code{:first-prompt}. Together they back the branch check before a kill and the obsolete @code{agent-switch-branch}. @code{:resumable-p} is called with a session id and the account it would be resumed under@comma{} and returns non-nil when there is a conversation to resume; a session id is checked with it before any session is resumed by id@comma{} so that an id with no transcript is refused rather than handed to a CLI that exits at once with @samp{No conversation found}. Claude answers by looking for the transcript under the account's projects directory; Codex does not supply it@comma{} so its ids are not checked. @code{:prepare-fork} makes a session recorded under one directory visible from another@comma{} which is what lets an isolated branch run in a fresh worktree. @code{:session-history} reads a bounded stretch of a session's past conversation for the phone page: it is called with a session buffer@comma{} a byte limit@comma{} and optional byte offsets to read before and after@comma{} and returns nil when the session has no transcript yet. @code{:screen-state} reads what a session's screen shows that the transcript cannot@comma{} for the phone page and the dashboard: called with the screen's text@comma{} it returns a plist of @code{:status}@comma{} @code{:mode}@comma{} @code{:running}@comma{} @code{:writing}@comma{} @code{:card}@comma{} @code{:options}@comma{} @code{:labels}@comma{} @code{:box}@comma{} @code{:input} and @code{:dialog}: @code{:box} is non-nil when the input box shows@comma{} and @code{:dialog} when a card has replaced it@comma{} so that typed text would go to the card. @code{:options} lists the digits that choose among a card's options@comma{} and @code{:labels} is an alist of each such digit of a dialog to the label its option shows. Only Claude supplies these two. @code{:icon-svg} is the SVG source of the backend's icon@comma{} which the phone page shows on each session's card.
 
 @code{agent-display-name} returns a human-readable label for a session buffer. It starts with the project name@comma{} adds an instance name when needed to disambiguate duplicates@comma{} when the user chose that name or when the session was started for an Org task and named after it@comma{} and lets backends append their own suffixes. The Claude backend uses this to expose branch identity in the modeline and switcher.
 
@@ -1526,13 +1630,13 @@ Every program that sends a message to a session goes through one guard@comma{} @
 @code{agent-reply} is how the phone page sends a reply you wrote there. Called with the text and a session buffer@comma{} it submits the text and returns nil@comma{} or returns the reason it did not: one of @code{agent-send-refusal} or that of the anger lock. It differs from the programs' senders in one way: unsent text in the input box does not stop it. The text is first set aside by the backend's function in the hook @code{agent-session-draft-aside-functions}@comma{} which is called with the session buffer and returns nil for another backend's buffer@comma{} t once a submitted text would go alone and leave the draft in the box@comma{} or a string saying why it could not. Claude's uses Claude Code's own stash@comma{} @samp{C-s}@comma{} which Claude Code undoes as soon as the next prompt is submitted. The stash holds one draft@comma{} so a reply is still refused when the box holds text while another draft is stashed@comma{} since stashing again would lose the first. A Codex app-server session submits a text without touching its composer@comma{} and a reply is refused only when the draft there has images or mentions attached@comma{} which the reply would take. In a Codex terminal session@comma{} unsent text still stops a reply.
 
 @findex agent-reply-as-user
-@code{agent-reply-as-user} is for a reply you wrote in Emacs itself@comma{} away from the session's terminal. It takes the same arguments as @code{agent-reply}@comma{} sends the text through it and returns what it returns. A text that was sent then counts as your own prompt@comma{} as one typed in the terminal does: the event @code{user-submit} follows it@comma{} which cancels a before-exit chain armed in the session and makes a session that was started unattended yours (@ref{Unattended sessions on tagged tasks, , Unattended sessions on tagged tasks}). @code{agent-reply} alone does neither.
+@code{agent-reply-as-user} is for a reply you wrote in Emacs itself@comma{} away from the session's terminal@comma{} as in the buffer the dashboard opens for one (@ref{Session dashboard, , Session dashboard}). It takes the same arguments as @code{agent-reply}@comma{} sends the text through it and returns what it returns. A text that was sent then counts as your own prompt@comma{} as one typed in the terminal does: the event @code{user-submit} follows it@comma{} which cancels a before-exit chain armed in the session and makes a session that was started unattended yours (@ref{Unattended sessions on tagged tasks, , Unattended sessions on tagged tasks}). @code{agent-reply} alone does neither.
 
 @findex agent-session-send-key
 @findex agent-session-terminal-p
 @findex agent-session-screen-state
 @vindex agent-session-keys
-@code{agent-session-send-key} answers what a session shows in place of its input box@comma{} a dialog or a picker@comma{} from outside its terminal. Called with a session buffer and the name of a key@comma{} it sends that key. The names are those of the alist @code{agent-session-keys}: @samp{enter}@comma{} @samp{esc}@comma{} @samp{tab}@comma{} @samp{shift-tab}@comma{} the four arrows@comma{} @samp{ctrl-c}@comma{} @samp{backspace}@comma{} the digits@comma{} @samp{y} and @samp{n}; any other name signals a @code{user-error}. An escape goes through the backend's @code{:interrupt} function when it has one@comma{} so that the session notices an interrupted turn and a session with no terminal can still be interrupted. Every other key needs a terminal@comma{} which @code{agent-session-terminal-p} tells of a session buffer: a Codex app-server session has none. @code{agent-session-screen-state} returns what a session's screen shows@comma{} as its backend's @code{:screen-state} function reads it from @code{agent-screen-tail} (@ref{Backend registration and display, , Backend registration and display})@comma{} or nil for a backend that reads no screen; the phone page learns of a dialog from it.
+@code{agent-session-send-key} answers what a session shows in place of its input box@comma{} a dialog or a picker@comma{} from outside its terminal. Called with a session buffer and the name of a key@comma{} it sends that key. The names are those of the alist @code{agent-session-keys}: @samp{enter}@comma{} @samp{esc}@comma{} @samp{tab}@comma{} @samp{shift-tab}@comma{} the four arrows@comma{} @samp{ctrl-c}@comma{} @samp{backspace}@comma{} the digits@comma{} @samp{y} and @samp{n}; any other name signals a @code{user-error}. An escape goes through the backend's @code{:interrupt} function when it has one@comma{} so that the session notices an interrupted turn and a session with no terminal can still be interrupted. Every other key needs a terminal@comma{} which @code{agent-session-terminal-p} tells of a session buffer: a Codex app-server session has none. @code{agent-session-screen-state} returns what a session's screen shows@comma{} as its backend's @code{:screen-state} function reads it from @code{agent-screen-tail} (@ref{Backend registration and display, , Backend registration and display})@comma{} or nil for a backend that reads no screen; the phone page and the dashboard both learn of a dialog from it.
 
 @code{agent-deliver} is how a program sends a message nobody in the session asked for@comma{} such as an orchestrator's answer or a monitor's wake-up. Called with a session buffer and the text@comma{} it submits the text and returns nil@comma{} or returns the reason it did not@comma{} from @code{agent-deliver-refusal}@comma{} without sending anything; an empty text is refused as @samp{nothing to send}@comma{} and an error while submitting is signaled. Beyond the reasons of @code{agent-send-refusal}@comma{} @code{agent-deliver-refusal} refuses a session running its before-exit chain (@samp{session is exiting}); a session that does not read waiting (@samp{session is busy} or @samp{session state is unknown})@comma{} unless its transcript has not changed for @code{agent-deliver-silence-time} seconds@comma{} 600 by default@comma{} which makes it most likely stalled@comma{} as when its stop event was lost (nil turns this off); and a session whose state changed less than @code{agent-deliver-quiet-time} seconds ago@comma{} 15 by default (@samp{session changed state 3 s ago})@comma{} since a state just reached may not have settled and the user may be about to answer the turn that just ended. Last@comma{} it refuses every session while the anger lock is active (@samp{the anger lock is active for another 12 s})@comma{} as described below. These refusals are mostly transient@comma{} so a caller tries again later.
 

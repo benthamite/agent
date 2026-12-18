@@ -1831,6 +1831,15 @@ Nil when the link replaces nothing."
        (and (agent-auto--goto-recorded (agent-auto-link-recorded link))
             (substring-no-properties (org-get-heading t t t t)))))))
 
+(defun agent-auto-session-task-title (buffer)
+  "Return the title of the Org task session BUFFER works on, or nil.
+Nil when BUFFER is linked to no task, when its task is gone, and when
+the file of the task is not open in Emacs: this is for a list of
+sessions, which opens no file to draw itself."
+  (when-let* ((link (buffer-local-value 'agent-auto--link buffer))
+              ((find-buffer-visiting (agent-auto-link-file link))))
+    (agent-auto--link-title link)))
+
 (defun agent-auto--confirm-link (marker buffer)
   "Return non-nil when session BUFFER may be linked to the task at MARKER.
 It may when the link replaces nothing.  When the task records another

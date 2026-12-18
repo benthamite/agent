@@ -855,7 +855,16 @@ CONTENT is written as UTF-8."
     (should (string-search "Esc to cancel" card))
     (should-not (string-search "Earlier" card))
     (should (equal (plist-get state :options) '("1" "2" "3")))
+    (should (equal (plist-get state :labels)
+                   '(("1" . "Yes") ("2" . "Yes, and allow") ("3" . "No"))))
     (should-not (plist-get state :status))))
+
+(ert-deftest agent-claude-cli-test-option-labels-keep-the-first-of-a-digit ()
+  "A digit that shows twice among the options keeps its first label."
+  (should (equal (agent-claude-cli--screen-option-labels
+                  '(" Pick one" " ❯ 1. First" "   2. Second" "   1. Again"))
+                 '(("1" . "First") ("2" . "Second"))))
+  (should-not (agent-claude-cli--screen-option-labels '(" No options here"))))
 
 (ert-deftest agent-claude-cli-test-state-dialog-takes-keys ()
   "A dialog in place of the input box says so; one with the box does not."

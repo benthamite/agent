@@ -2816,6 +2816,20 @@ One a program passes on with `agent-reply' leaves it unattended."
         (should-not (buffer-local-value 'agent-auto--unattended buffer))
         (should-not (agent-session-snoozed-p buffer))))))
 
+(ert-deftest agent-auto-test-session-task-title-opens-no-file ()
+  "A session's task is named while its file is open, and no file is opened."
+  (agent-auto-test--with root
+    (pcase-let ((`(,file . ,buffer) (agent-auto-test--started-task root)))
+      (should (equal (agent-auto-session-task-title buffer) "Fix it"))
+      (with-temp-buffer
+        (should-not (agent-auto-session-task-title (current-buffer))))
+      (let ((org (find-buffer-visiting file)))
+        (with-current-buffer org
+          (set-buffer-modified-p nil))
+        (kill-buffer org))
+      (should-not (agent-auto-session-task-title buffer))
+      (should-not (find-buffer-visiting file)))))
+
 ;;;; Sessions that close themselves
 
 (defun agent-auto-test--unattended-task (root)
