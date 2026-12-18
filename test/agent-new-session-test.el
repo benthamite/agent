@@ -1,0 +1,654 @@
+;;; agent-new-session-test.el --- Tests for starting a session from a prompt -*- lexical-binding: t -*-
+
+;; `agent-new-session' opens a buffer for the first prompt of a new
+;; session and starts the session once the prompt is sent, out of sight.
+;; These tests cover that buffer, what it starts, and what becomes of a
+;; prompt whose session ends before taking it.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'agent-test-helper
+         (expand-file-name "agent-test-helper"
+                           (file-name-directory (or load-file-name buffer-file-name))))
+(require 'agent)
+(require 'agent-auto)
+
+;;;; Fixture
+
+(defvar agent-new-session-test--started nil
+  "What the backends of the tests were asked to start, the latest first.
+Each element is a list (BUFFER SESSION OPTIONS).")
+
+(defvar agent-new-session-test--fail nil
+  "Non-nil makes the backends of the tests refuse to start a session.")
+
+(defun agent-new-session-test--start (session &rest options)
+  "Stand in for a backend's start function, for SESSION and OPTIONS.
+As a backend does, make the session's buffer, show it and return it."
+  (when agent-new-session-test--fail
+    (user-error "The backend would not start"))
+  (let ((buffer (generate-new-buffer
+                 (format "*%s:%s:%s*" (agent-session-backend session)
+                         (agent-session-directory session)
+                         (or (agent-session-instance session) "default")))))
+    (push (list buffer session options) agent-new-session-test--started)
+    (agent--set-session buffer session)
+    (pop-to-buffer buffer)
+    buffer))
+
+(defun agent-new-session-test--sessions (backend)
+  "Return the live buffers the tests started for BACKEND."
+  (seq-filter (lambda (buffer)
+                (and (buffer-live-p buffer)
+                     (eq (agent-session-backend
+                          (buffer-local-value 'agent--session buffer))
+                         backend)))
+              (mapcar #'car agent-new-session-test--started)))
+
+(defun agent-new-session-test--register (backend label)
+  "Register BACKEND, labeled LABEL, which starts sessions in ~/repo/project/."
+  (agent-register-backend
+   backend
+   :label label
+   :buffer-p (lambda (buffer)
+               (memq buffer (agent-new-session-test--sessions backend)))
+   :find-all-buffers (lambda () (agent-new-session-test--sessions backend))
+   :ambient-directory (lambda () "~/repo/project/")
+   :start-session #'agent-new-session-test--start))
+
+(defun agent-new-session-test--compose-buffers ()
+  "Return every buffer in which a new session's prompt is being written."
+  (seq-filter (lambda (buffer)
+                (with-current-buffer buffer
+                  (derived-mode-p 'agent-new-session-mode)))
+              (buffer-list)))
+
+(defmacro agent-new-session-test--with-backends (&rest body)
+  "Run BODY with the backends `one' and `two' registered, `one' first.
+Each starts a plain buffer and shows it, as a backend does.  Nothing may
+be asked: a question in the minibuffer fails the test.  The windows are
+put back afterwards, and the buffers the tests made are killed."
+  (declare (indent 0) (debug t))
+  `(let ((agent-backends nil)
+         (agent--new-session-backend nil)
+         (agent-new-session-backend nil)
+         (agent-new-session-test--started nil)
+         (agent-new-session-test--fail nil)
+         (kill-ring nil)
+         (kill-ring-yank-pointer nil))
+     (agent-new-session-test--register 'two "Two")
+     (agent-new-session-test--register 'one "One")
+     (unwind-protect
+         (save-window-excursion
+           (cl-letf (((symbol-function 'completing-read)
+                      (lambda (&rest _) (ert-fail "asked a question")))
+                     ((symbol-function 'read-string)
+                      (lambda (&rest _) (ert-fail "asked a question"))))
+             ,@body))
+       (let ((agent-session-being-replaced t))
+         (dolist (entry agent-new-session-test--started)
+           (when (buffer-live-p (car entry))
+             (kill-buffer (car entry)))))
+       (mapc #'kill-buffer (agent-new-session-test--compose-buffers)))))
+
+(defun agent-new-session-test--write (text)
+  "Open the compose buffer from the current buffer and write TEXT in it.
+Leave the compose buffer current, as the command does."
+  (agent-new-session)
+  (insert text))
+
+(defun agent-new-session-test--latest ()
+  "Return the (BUFFER SESSION OPTIONS) of the session started last."
+  (car agent-new-session-test--started))
+
+;;;; The compose buffer
+
+(ert-deftest agent-new-session-test-menu-starts-from-a-prompt ()
+  "The menu's `n' writes a prompt, and nothing in it starts an empty session."
+  (should (eq (plist-get (cdr (transient-get-suffix 'agent-menu "n")) :command)
+              'agent-new-session))
+  (should (commandp 'agent-start-new-session)))
+
+(ert-deftest agent-new-session-test-opens-a-buffer-and-asks-nothing ()
+  "The command shows an empty buffer that names what it will start."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (should (equal (buffer-name) agent--new-session-buffer-name))
+      (should (derived-mode-p 'agent-new-session-mode 'agent-compose-mode))
+      (should (eq (window-buffer) (current-buffer)))
+      (should (equal (buffer-string) ""))
+      (should (equal agent--new-session-context
+                     '(:backend one :directory "~/repo/project/"
+                                :selection nil)))
+      (should (string-match-p "\\`New One session in ~/repo/project/\\.  "
+                              header-line-format))
+      (should-not agent-new-session-test--started))))
+
+(ert-deftest agent-new-session-test-keys ()
+  "The compose buffer binds sending, cancelling and the three changes."
+  (dolist (binding '(("C-c C-c" . agent-compose-send)
+                     ("C-c C-k" . agent-compose-cancel)
+                     ("C-c C-b" . agent-new-session-next-backend)
+                     ("C-c C-d" . agent-new-session-set-directory)
+                     ("C-c C-a" . agent-new-session-set-account)))
+    (should (eq (keymap-lookup agent-new-session-mode-map (car binding))
+                (cdr binding)))))
+
+(ert-deftest agent-new-session-test-header-doubles-percent-signs ()
+  "A directory with a percent sign shows as it is in the header line."
+  (agent-new-session-test--with-backends
+    (let ((header (agent--new-session-header
+                   '(:backend one :directory "~/50%/" :selection nil))))
+      (should (string-search "~/50%%/" header))
+      (should-not (string-search "%" (string-replace "%%" "" header))))))
+
+(ert-deftest agent-new-session-test-backend-offered ()
+  "The backend is the session's, else the last started, else the option's."
+  (agent-new-session-test--with-backends
+    (should (eq (agent--new-session-default-backend) 'one))
+    (let ((agent-new-session-backend 'two))
+      (should (eq (agent--new-session-default-backend) 'two)))
+    (let ((agent-new-session-backend 'gone))
+      (should (eq (agent--new-session-default-backend) 'one)))
+    (let ((agent--new-session-backend 'two)
+          (agent-new-session-backend 'one))
+      (should (eq (agent--new-session-default-backend) 'two)))
+    (let ((session (agent-new-session-test--start
+                    (agent-session-create :backend 'two
+                                          :directory "~/repo/other/")))
+          (agent--new-session-backend 'one))
+      (with-current-buffer session
+        (should (eq (agent--new-session-default-backend) 'two)))))
+  (let ((agent-backends nil))
+    (should-error (agent--new-session-default-backend) :type 'user-error)))
+
+(ert-deftest agent-new-session-test-next-backend-drops-a-chosen-account ()
+  "Taking the next backend drops the account, which belonged to the old one."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (cl-letf (((symbol-function 'agent-account-selection-names)
+                 (lambda (_) '("work"))))
+        (agent-new-session-set-account "work"))
+      (should (equal (plist-get agent--new-session-context :selection) "work"))
+      (agent-new-session-next-backend)
+      (should (eq (plist-get agent--new-session-context :backend) 'two))
+      (should-not (plist-get agent--new-session-context :selection))
+      (should (string-match-p "\\`New Two session" header-line-format))
+      (agent-new-session-next-backend)
+      (should (eq (plist-get agent--new-session-context :backend) 'one)))))
+
+(ert-deftest agent-new-session-test-lone-backend-has-no-next ()
+  "With one backend registered the backend stays and the user is told."
+  (agent-new-session-test--with-backends
+    (setq agent-backends (list (assq 'one agent-backends)))
+    (with-temp-buffer
+      (agent-new-session)
+      (agent-test-helper-with-messages messages
+        (agent-new-session-next-backend)
+        (should (string-search "No other backend" messages)))
+      (should (eq (plist-get agent--new-session-context :backend) 'one)))))
+
+(ert-deftest agent-new-session-test-directory-keeps-a-chosen-account ()
+  "Another directory keeps the account, and a build tree gives its source."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (cl-letf (((symbol-function 'agent-account-selection-names)
+                 (lambda (_) '("work")))
+                ((symbol-function 'agent--session-source-directory)
+                 (lambda (directory)
+                   (if (string-search "/builds/" directory)
+                       "/elpaca/sources/pkg/"
+                     directory))))
+        (agent-new-session-set-account "work")
+        (agent-new-session-set-directory "/elpaca/builds/pkg")
+        (should (equal (plist-get agent--new-session-context :directory)
+                       "/elpaca/sources/pkg/"))
+        (should (equal (plist-get agent--new-session-context :selection)
+                       "work"))
+        (agent-new-session-set-directory "/somewhere/else")
+        (should (equal (plist-get agent--new-session-context :directory)
+                       "/somewhere/else/"))))))
+
+(ert-deftest agent-new-session-test-directory-must-exist ()
+  "A directory that does not exist is refused and the old one kept."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (let ((agent-test-helper-check-directories t))
+        (should-error (agent-new-session-set-directory "/no/such/directory")
+                      :type 'user-error))
+      (should (equal (plist-get agent--new-session-context :directory)
+                     "~/repo/project/")))))
+
+(ert-deftest agent-new-session-test-account-is-read-and-named ()
+  "An account or pool is chosen from the backend's own, or given back."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (let (offered answer)
+        (cl-letf (((symbol-function 'agent-account-selection-names)
+                   (lambda (_) '("pool" "work")))
+                  ((symbol-function 'agent-account-list)
+                   (lambda (_) '(("work" . "~/h/"))))
+                  ((symbol-function 'agent-account-directory-selection)
+                   (lambda (&rest _) "pool"))
+                  ((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _)
+                     (setq offered (all-completions "" table))
+                     answer)))
+          (setq answer "work")
+          (call-interactively #'agent-new-session-set-account)
+          (should (equal offered
+                         (list agent--new-session-own-account "pool" "work")))
+          (should (equal (plist-get agent--new-session-context :selection)
+                         "work"))
+          (should (string-search " as work, chosen here." header-line-format))
+          (setq answer agent--new-session-own-account)
+          (call-interactively #'agent-new-session-set-account)
+          (should-not (plist-get agent--new-session-context :selection))
+          (should (string-search " as pool." header-line-format))
+          (should-error (agent-new-session-set-account "nope")
+                        :type 'user-error))))))
+
+(ert-deftest agent-new-session-test-account-label ()
+  "The header names the directory's rule, else the selection, else the default."
+  (agent-new-session-test--with-backends
+    (let ((context '(:backend one :directory "~/repo/project/" :selection nil))
+          (accounts nil) (rule nil) (current nil))
+      (cl-letf (((symbol-function 'agent-account-list) (lambda (_) accounts))
+                ((symbol-function 'agent-account-directory-selection)
+                 (lambda (&rest _) rule))
+                ((symbol-function 'agent-account-current) (lambda (_) current))
+                ((symbol-function 'agent-account-route)
+                 (lambda (&rest _) (ert-fail "routed a pool for a label"))))
+        (should-not (agent--new-session-account-label context))
+        (setq accounts '(("work" . "~/h/")))
+        (should (equal (agent--new-session-account-label context)
+                       "the default account"))
+        (setq current "personal")
+        (should (equal (agent--new-session-account-label context) "personal"))
+        (setq rule "pool")
+        (should (equal (agent--new-session-account-label context) "pool"))
+        (should (equal (agent--new-session-account-label
+                        (plist-put (copy-sequence context) :selection "work"))
+                       "work, chosen here"))))))
+
+(ert-deftest agent-new-session-test-commands-need-the-compose-buffer ()
+  "The three changes are refused in a buffer that writes no new session."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (should-error (agent-new-session-next-backend) :type 'user-error)
+      (should-error (agent-new-session-set-directory "/tmp/") :type 'user-error)
+      (should-error (agent-new-session-set-account nil) :type 'user-error)
+      (should-error (agent-compose-send) :type 'user-error))))
+
+(ert-deftest agent-new-session-test-draft-is-shown-again ()
+  "Text left unsent is there the next time, with what it was written for."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session-test--write "half a thought")
+      (agent-new-session-next-backend)
+      (agent--compose-hide (current-buffer)))
+    (let ((agent--new-session-backend 'one))
+      (with-temp-buffer
+        (agent-new-session)
+        (should (equal (buffer-string) "half a thought"))
+        (should (eq (plist-get agent--new-session-context :backend) 'two))
+        (erase-buffer)
+        (agent--compose-hide (current-buffer)))
+      (with-temp-buffer
+        (agent-new-session)
+        (should (eq (plist-get agent--new-session-context :backend) 'one))))))
+
+(ert-deftest agent-new-session-test-cancel-saves-the-text ()
+  "Cancelling closes the buffer and leaves its text on the kill ring."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (let ((origin (current-buffer)))
+        (switch-to-buffer origin)
+        (agent-new-session-test--write "  not this time\n")
+        (let ((compose (current-buffer)))
+          (agent-compose-cancel)
+          (should-not (buffer-live-p compose))
+          (should (equal (car kill-ring) "not this time"))
+          (should (eq (window-buffer) origin))
+          (should-not agent-new-session-test--started))
+        (agent-new-session)
+        (agent-compose-cancel)
+        (should (equal kill-ring '("not this time")))))))
+
+;;;; Starting the session
+
+(ert-deftest agent-new-session-test-starts-out-of-sight-with-the-prompt ()
+  "The text is the first prompt, and the screen is as it was before."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (insert "some text the user is reading")
+      (goto-char 6)
+      (let ((origin (current-buffer)))
+        (delete-other-windows)
+        (switch-to-buffer origin)
+        (let ((window (selected-window))
+              (windows (window-list)))
+          (agent-new-session-test--write "\n  fix the parser\n- and its tests\n\n")
+          (let ((compose (current-buffer)))
+            (agent-test-helper-with-messages messages
+              (agent-compose-send)
+              (should (string-search "Started " messages))
+              (should (string-search " in ~/repo/project/" messages)))
+            (should-not (buffer-live-p compose)))
+          (pcase-let ((`(,buffer ,session ,options)
+                       (agent-new-session-test--latest)))
+            (should (equal (plist-get options :initial-prompt)
+                           "fix the parser\n- and its tests"))
+            (should (eq (agent-session-backend session) 'one))
+            (should (equal (agent-session-directory session)
+                           "~/repo/project/"))
+            (should (equal (agent-session-instance session) "default"))
+            (should-not (agent-session-account session))
+            (should-not (get-buffer-window buffer t))
+            (should-not (agent-session-snoozed-p buffer)))
+          (should (eq (selected-window) window))
+          (should (equal (window-list) windows))
+          (should (eq (window-buffer window) origin))
+          (should (eq (current-buffer) origin))
+          (should (= (point) 6))
+          (should (= (window-point window) 6))
+          (should (eq agent--new-session-backend 'one)))))))
+
+(ert-deftest agent-new-session-test-prefix-argument-shows-the-session ()
+  "With a prefix argument the session is started with the prompt and shown."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (agent-new-session-test--write "look into it")
+      (agent-test-helper-with-messages messages
+        (agent-compose-send '(4))
+        (should-not (string-search "Started " messages)))
+      (pcase-let ((`(,buffer ,_session ,options)
+                   (agent-new-session-test--latest)))
+        (should (equal (plist-get options :initial-prompt) "look into it"))
+        (should (eq (window-buffer) buffer))
+        (should (buffer-local-value 'agent--first-prompt buffer)))
+      (should-not (agent-new-session-test--compose-buffers)))))
+
+(ert-deftest agent-new-session-test-empty-text-starts-a-shown-session ()
+  "No text starts a session with no first prompt, which is shown."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (agent-new-session-test--write "  \n\t ")
+      (agent-compose-send)
+      (pcase-let ((`(,buffer ,_session ,options)
+                   (agent-new-session-test--latest)))
+        (should (plist-member options :initial-prompt))
+        (should-not (plist-get options :initial-prompt))
+        (should (eq (window-buffer) buffer))
+        (should-not (buffer-local-value 'agent--first-prompt buffer)))
+      (should-not (agent-new-session-test--compose-buffers)))))
+
+(ert-deftest agent-new-session-test-second-session-takes-a-free-name ()
+  "A second session in the directory is named new-1 and nothing is asked.
+The first is the directory's default instance, which the fixture's
+buffer name then records as \"default\"."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (dolist (_ '(1 2 3))
+        (agent-new-session-test--write "go")
+        (agent-compose-send))
+      (should (equal (mapcar (lambda (entry)
+                               (agent-session-instance (cadr entry)))
+                             agent-new-session-test--started)
+                     '("new-2" "new-1" "default"))))))
+
+(ert-deftest agent-new-session-test-starts-from-the-writing-window ()
+  "The session starts from the buffer the prompt was written from."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (let ((origin (current-buffer))
+            from)
+        (switch-to-buffer origin)
+        (agent-new-session-test--write "go")
+        (cl-letf (((symbol-function 'agent-start-session)
+                   (lambda (&rest _)
+                     (setq from (current-buffer))
+                     (generate-new-buffer " *started*"))))
+          (unwind-protect
+              (agent-compose-send)
+            (when-let* ((buffer (get-buffer " *started*")))
+              (kill-buffer buffer))))
+        (should (eq from origin))))))
+
+(ert-deftest agent-new-session-test-chosen-account-and-pool-are-routed ()
+  "A chosen account starts the session; a pool starts it under a member."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (cl-letf (((symbol-function 'agent-account-selection-names)
+                 (lambda (_) '("pool" "work" "home")))
+                ((symbol-function 'agent-account-list)
+                 (lambda (_) '(("work" . "~/h/") ("home" . "~/h2/"))))
+                ((symbol-function 'agent-account-pool-p)
+                 (lambda (_ name) (equal name "pool")))
+                ((symbol-function 'agent-account-route) (lambda (&rest _) "home"))
+                ((symbol-function 'agent-account-home) (lambda (&rest _) "~/h/"))
+                ((symbol-function 'agent-account-logged-in-p)
+                 (lambda (&rest _) t))
+                ((symbol-function 'agent-account-sync) #'ignore))
+        (agent-new-session-test--write "go")
+        (agent-new-session-set-account "work")
+        (agent-compose-send)
+        (should (equal (agent-session-account
+                        (cadr (agent-new-session-test--latest)))
+                       "work"))
+        (agent-new-session-test--write "go")
+        (agent-new-session-set-account "pool")
+        (agent-compose-send)
+        (should (equal (agent-session-account
+                        (cadr (agent-new-session-test--latest)))
+                       "home"))))))
+
+(ert-deftest agent-new-session-test-no-choice-persists-no-account ()
+  "With no account chosen, the directory's is taken and none is saved."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let (resolved)
+        (cl-letf (((symbol-function 'agent-account-resolve)
+                   (lambda (backend prompt-p directory)
+                     (push (list backend prompt-p directory) resolved)
+                     nil))
+                  ((symbol-function 'agent-account-set)
+                   (lambda (&rest _) (ert-fail "saved a selection"))))
+          (agent-new-session-test--write "go")
+          (agent-compose-send))
+        (should resolved)
+        (dolist (call resolved)
+          (should (equal call '(one nil "~/repo/project/"))))))))
+
+(ert-deftest agent-new-session-test-anger-lock-keeps-the-draft ()
+  "While the anger lock is active nothing starts and the text stays."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (agent-new-session-test--write "do the thing")
+      (let ((compose (current-buffer)))
+        (agent-test-helper-with-anger-lock 600
+          (let ((err (should-error (agent-compose-send) :type 'user-error)))
+            (should (string-search "anger lock" (cadr err)))))
+        (should-not agent-new-session-test--started)
+        (should (buffer-live-p compose))
+        (should (eq (window-buffer) compose))
+        (should (equal (buffer-string) "do the thing"))
+        (agent-test-helper-with-anger-lock 600
+          (erase-buffer)
+          (agent-compose-send))
+        (should (= (length agent-new-session-test--started) 1))))))
+
+(ert-deftest agent-new-session-test-failed-start-keeps-the-draft ()
+  "A start that fails shows the buffer again, text and backend as they were."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (setq agent--new-session-backend 'two)
+      (agent-new-session-test--write "do the thing")
+      (agent-new-session-next-backend)
+      (let ((compose (current-buffer))
+            (agent-new-session-test--fail t))
+        (should-error (agent-compose-send) :type 'user-error)
+        (should (buffer-live-p compose))
+        (should (eq (window-buffer) compose))
+        (should (eq (current-buffer) compose))
+        (should (equal (buffer-string) "do the thing"))
+        (should (eq (plist-get agent--new-session-context :backend) 'one))
+        (should (eq agent--new-session-backend 'two))
+        (should-not agent-new-session-test--started)
+        (setq agent-new-session-test--fail nil)
+        (agent-compose-send)
+        (should-not (buffer-live-p compose))
+        (should (eq agent--new-session-backend 'one))))))
+
+(ert-deftest agent-new-session-test-quit-during-start-keeps-the-draft ()
+  "Quitting while the session starts shows the buffer again with its text."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (agent-new-session-test--write "do the thing")
+      (let ((compose (current-buffer)))
+        (cl-letf (((symbol-function 'agent-start-session)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (should (eq (condition-case nil
+                          (agent-compose-send)
+                        (quit 'quit))
+                      'quit)))
+        (should (eq (window-buffer) compose))
+        (should (equal (with-current-buffer compose (buffer-string))
+                       "do the thing"))))))
+
+;;;; The first prompt, until the session takes it
+
+(defun agent-new-session-test--start-with (text)
+  "Start a session out of sight with first prompt TEXT; return its buffer."
+  (agent-new-session-test--write text)
+  (agent-compose-send)
+  (car (agent-new-session-test--latest)))
+
+(ert-deftest agent-new-session-test-first-prompt-is-kept-until-the-turn ()
+  "The prompt is kept with its context until an event shows it was taken."
+  (agent-new-session-test--with-backends
+    (dolist (event '(submit user-submit activity stop blocked))
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (let ((session (agent-new-session-test--start-with "go")))
+          (should (equal (buffer-local-value 'agent--first-prompt session)
+                         '(:backend one :directory "~/repo/project/"
+                                    :selection nil :text "go")))
+          (agent-session-event session 'idle-prompt)
+          (should (buffer-local-value 'agent--first-prompt session))
+          (agent-session-event session event)
+          (should-not (buffer-local-value 'agent--first-prompt session))
+          (agent-test-helper-with-messages messages
+            (kill-buffer session)
+            (should-not (string-search "first turn" messages)))
+          (should-not (agent-new-session-test--compose-buffers)))))))
+
+(ert-deftest agent-new-session-test-untaken-prompt-returns-to-a-buffer ()
+  "A session killed before its first turn leaves its prompt in a buffer."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (let ((origin (current-buffer)))
+        (switch-to-buffer origin)
+        (agent-new-session)
+        (agent-new-session-next-backend)
+        (insert "look into\nthe failing job")
+        (agent-compose-send)
+        (let ((session (car (agent-new-session-test--latest)))
+              (windows (window-list)))
+          (agent-test-helper-with-messages messages
+            (kill-buffer session)
+            (should (string-search "ended before its first turn" messages))
+            (should (string-search agent--new-session-buffer-name messages)))
+          (should (equal (window-list) windows))
+          (should (eq (window-buffer) origin))
+          (let ((draft (get-buffer agent--new-session-buffer-name)))
+            (should-not (get-buffer-window draft t))
+            (with-current-buffer draft
+              (should (equal (buffer-string) "look into\nthe failing job"))
+              (should (equal agent--new-session-context
+                             '(:backend two :directory "~/repo/project/"
+                                        :selection nil)))
+              (should (string-match-p "\\`New Two session" header-line-format))
+              (should (eq agent--compose-send-function
+                          #'agent--new-session-send)))))))))
+
+(ert-deftest agent-new-session-test-untaken-prompt-spares-a-draft ()
+  "A returned prompt goes to a second buffer when the first holds a draft."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((session (agent-new-session-test--start-with "the first")))
+        (agent-new-session-test--write "the second, unsent")
+        (agent--compose-hide (current-buffer))
+        (agent-test-helper-with-messages messages
+          (kill-buffer session)
+          (should (string-search (concat agent--new-session-buffer-name "<2>")
+                                 messages)))
+        (should (equal (sort (mapcar (lambda (buffer)
+                                       (with-current-buffer buffer
+                                         (buffer-string)))
+                                     (agent-new-session-test--compose-buffers))
+                             #'string<)
+                       '("the first" "the second, unsent")))))))
+
+(ert-deftest agent-new-session-test-replaced-session-returns-no-prompt ()
+  "A session another takes the place of gives no prompt back."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((session (agent-new-session-test--start-with "go")))
+        (let ((agent-session-being-replaced t))
+          (kill-buffer session))
+        (should-not (agent-new-session-test--compose-buffers))))))
+
+(ert-deftest agent-new-session-test-return-never-blocks-the-kill ()
+  "An error while putting a prompt back is reported and the buffer dies."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((session (agent-new-session-test--start-with "go")))
+        (cl-letf (((symbol-function 'agent--new-session-draft)
+                   (lambda (_) (error "No buffer for you"))))
+          (agent-test-helper-with-messages messages
+            (kill-buffer session)
+            (should (string-search "could not be put back" messages))))
+        (should-not (buffer-live-p session))))))
+
+;;;; Out of sight
+
+(ert-deftest agent-new-session-test-out-of-sight-asks-nothing ()
+  "The helper binds the variable that forbids questions, and returns."
+  (should (equal (agent--call-out-of-sight
+                  (lambda (a b) (list agent-inhibit-prompts a b)) 1 2)
+                 '(t 1 2))))
+
+(ert-deftest agent-new-session-test-task-sessions-start-the-same-way ()
+  "A session started for a task goes through the same helper."
+  (let (called)
+    (cl-letf (((symbol-function 'agent--call-out-of-sight)
+               (lambda (function &rest arguments)
+                 (setq called (cons function arguments))
+                 'buffer)))
+      (should (eq (agent-auto--start-out-of-sight 'session "name" :a 1)
+                  'buffer))
+      (should (equal called
+                     '(agent--start-named-session session "name" :a 1))))))
+
+(provide 'agent-new-session-test)
+
+;;; agent-new-session-test.el ends here

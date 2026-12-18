@@ -5582,6 +5582,7 @@ Such a key breaks the whole menu when it opens, not at definition."
                    "t a" "t c" "t o"))
       (should-not (member key keys))))
   (dolist (binding '(("o" . agent-resume)
+                     ("n" . agent-new-session)
                      ("g r" . agent-restore-sessions)
                      ("g s" . agent-save-session-group)
                      ("g d" . agent-delete-session-group)

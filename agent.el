@@ -2417,6 +2417,453 @@ Sessions with reported background work are distinguished from idle ones."
               (fn (agent-backend-background-tasks-p struct)))
     (funcall fn buffer)))
 
+;;;; Writing a prompt in a buffer
+
+(defvar-local agent--compose-send-function nil
+  "Function that sends the text written in this compose buffer.
+`agent-compose-send' calls it in the buffer with the text, trimmed, and
+its raw prefix argument.  The function takes the buffer off the screen
+and kills it once the text is sent, with `agent--compose-done', and
+signals an error to leave it as it is.")
+
+(defconst agent--compose-display-action
+  '((display-buffer-reuse-window display-buffer-below-selected)
+    (window-height . 0.3))
+  "How a compose buffer is shown when its command names no other way.")
+
+(defvar-keymap agent-compose-mode-map
+  :doc "Keymap for `agent-compose-mode'.")
+
+;; The keys are set outside the `defvar-keymap', whose value form runs
+;; only the first time: loading the package again in a running Emacs, as
+;; an update does, would otherwise leave the keymap with the keys of the
+;; old code.  Keys the user bound in the keymap stay.
+(keymap-set agent-compose-mode-map "C-c C-c" #'agent-compose-send)
+(keymap-set agent-compose-mode-map "C-c C-k" #'agent-compose-cancel)
+
+(define-derived-mode agent-compose-mode text-mode "Agent-Compose"
+  "Mode for writing a prompt that a command of this package then sends.
+\\[agent-compose-send] sends the text and \\[agent-compose-cancel] gives
+it up.")
+
+(defun agent-compose-send (&optional arg)
+  "Send the text written in the current buffer.
+What sending does is up to the command that opened the buffer, which
+also says what the raw prefix argument ARG means."
+  (interactive "P")
+  (unless agent--compose-send-function
+    (user-error "Nothing sends the text of this buffer"))
+  (funcall agent--compose-send-function (string-trim (buffer-string)) arg))
+
+(defun agent-compose-cancel ()
+  "Give up the text being written and close its buffer.
+Text that is not blank is put on the kill ring first."
+  (interactive)
+  (let ((text (string-trim (buffer-string))))
+    (unless (string-empty-p text)
+      (kill-new text))
+    (agent--compose-done (current-buffer))
+    (message (if (string-empty-p text)
+                 "Cancelled"
+               "Cancelled; the text is on the kill ring"))))
+
+(defun agent--compose-show (buffer &optional action)
+  "Show compose BUFFER and select its window.
+ACTION is a `display-buffer' action, which defaults to
+`agent--compose-display-action'."
+  (pop-to-buffer buffer (or action agent--compose-display-action)))
+
+(defun agent--compose-hide (buffer)
+  "Take compose BUFFER off every window that shows it, and keep it.
+A window made for it is deleted and one it took over shows what it
+showed before, as `quit-restore-window' does, which also selects the
+window that was selected before BUFFER was shown."
+  (dolist (window (get-buffer-window-list buffer nil t))
+    (quit-restore-window window 'bury)))
+
+(defun agent--compose-done (buffer)
+  "Take compose BUFFER off the screen and kill it."
+  (agent--compose-hide buffer)
+  (kill-buffer buffer))
+
+;;;; New session from a prompt
+
+(defcustom agent-new-session-backend nil
+  "The backend `agent-new-session' offers when it has none to go by.
+It has one to go by in a session buffer, whose backend it takes, and
+once it has started a session, whose backend it takes again.  Otherwise
+it offers this backend, or with nil the first one registered.  The
+compose buffer names the backend it will start and
+`agent-new-session-next-backend' changes it there."
+  :type '(choice (const :tag "The first one registered" nil)
+                 (symbol :tag "Backend"))
+  :group 'agent)
+
+(defconst agent--new-session-buffer-name "*agent-new-session*"
+  "Name of the buffer in which the first prompt of a new session is written.")
+
+(defvar agent--new-session-backend nil
+  "The backend `agent-new-session' last started a session of, or nil.")
+
+(defvar-local agent--new-session-context nil
+  "Where the session this compose buffer describes will run.
+A plist.  `:backend' is the backend's name and `:directory' the
+directory.  `:selection' is the account or pool chosen in the buffer,
+or nil for the one `agent-start-session' takes for the directory.")
+
+(defvar-local agent--first-prompt nil
+  "The first prompt of this session while its first turn has not begun.
+A plist as `agent--new-session-context' describes, with the prompt
+under `:text'.  `agent-new-session' sets it in the session it starts,
+and `agent-session-event' clears it at the first event that shows a
+turn of the session began or ended.  A session killed while it is set
+never took its prompt, which `agent--return-first-prompt' then puts
+back in a compose buffer.")
+
+(defvar-keymap agent-new-session-mode-map
+  :doc "Keymap for `agent-new-session-mode'.")
+
+;; Set outside the `defvar-keymap' for the reason given at
+;; `agent-compose-mode-map'.
+(keymap-set agent-new-session-mode-map "C-c C-b"
+            #'agent-new-session-next-backend)
+(keymap-set agent-new-session-mode-map "C-c C-d"
+            #'agent-new-session-set-directory)
+(keymap-set agent-new-session-mode-map "C-c C-a"
+            #'agent-new-session-set-account)
+
+(define-derived-mode agent-new-session-mode agent-compose-mode "Agent-New"
+  "Mode for writing the first prompt of a new session.
+See `agent-new-session', which opens the buffer."
+  (setq agent--compose-send-function #'agent--new-session-send))
+
+;;;###autoload
+(defun agent-new-session ()
+  "Write the first prompt of a new session, which starts once it is sent.
+A buffer opens below the selected window for the prompt.  Nothing is
+asked: the session will run the backend of the session this is called
+from, else the backend this command last started, else
+`agent-new-session-backend'; in the directory a session started from
+here runs in; under the account that directory gets.  The header line
+names all three, and in the buffer
+\\<agent-new-session-mode-map>\\[agent-new-session-next-backend] takes
+the next backend, \\[agent-new-session-set-directory] another directory
+and \\[agent-new-session-set-account] another account or pool.
+
+\\[agent-compose-send] starts the session with the text as its first
+prompt, out of sight: the windows stay as they are and the echo area
+names the session, which is then found in the session switcher.  With a
+prefix argument, or with no text, the session is shown instead, as any
+new session is.  \\[agent-compose-cancel] gives the prompt up.  A second
+session in a directory takes a free \"new-N\" name without asking.
+
+Text left unsent in the buffer is still there, with the backend,
+directory and account it was written for, when this is called again."
+  (interactive)
+  (agent--compose-new-session (agent--new-session-default-context)))
+
+(defun agent--compose-new-session (context &optional action)
+  "Show the buffer in which a new session's first prompt is written.
+CONTEXT, as `agent--new-session-context' describes, is where the
+session will run unless the buffer holds a draft written for another.
+ACTION is as for `agent--compose-show'."
+  (agent--compose-show (agent--new-session-buffer context) action))
+
+(defun agent--new-session-default-context ()
+  "Return where a session started from the current buffer would run.
+See `agent--new-session-context'.  No account is chosen."
+  (let ((backend (agent--new-session-default-backend)))
+    (list :backend backend
+          :directory (or (agent--ambient-directory backend)
+                         (agent--session-source-directory default-directory))
+          :selection nil)))
+
+(defun agent--new-session-default-backend ()
+  "Return the backend `agent-new-session' offers in the current buffer.
+That is the buffer's own when it is a session, else the one the command
+last started a session of, else `agent-new-session-backend', else the
+first one registered."
+  (or (agent--detect-backend)
+      (agent--registered-backend agent--new-session-backend)
+      (agent--registered-backend agent-new-session-backend)
+      (caar agent-backends)
+      (user-error "No AI backends registered")))
+
+(defun agent--registered-backend (backend)
+  "Return BACKEND when it names a registered backend, else nil."
+  (and backend (assq backend agent-backends) backend))
+
+(defun agent--new-session-buffer (context)
+  "Return the buffer in which a new session's first prompt is written.
+A buffer that holds a draft is returned as it is.  One that holds none
+is made ready for a session in CONTEXT."
+  (let ((buffer (get-buffer-create agent--new-session-buffer-name)))
+    (unless (agent--new-session-draft-p buffer)
+      (agent--new-session-prepare buffer context))
+    buffer))
+
+(defun agent--new-session-draft-p (buffer)
+  "Return non-nil when BUFFER holds text written for a new session."
+  (with-current-buffer buffer
+    (and (derived-mode-p 'agent-new-session-mode)
+         agent--new-session-context
+         (not (string-blank-p (buffer-string))))))
+
+(defun agent--new-session-prepare (buffer context)
+  "Make BUFFER an empty compose buffer for a new session in CONTEXT."
+  (with-current-buffer buffer
+    (agent-new-session-mode)
+    (erase-buffer)
+    (agent--new-session-set-context context)))
+
+(defun agent--new-session-set-context (context)
+  "Make CONTEXT where the current compose buffer's session will run.
+The header line names it."
+  (setq agent--new-session-context context
+        header-line-format (agent--new-session-header context)))
+
+(defun agent--new-session-header (context)
+  "Return the header line of a compose buffer for a session in CONTEXT.
+Percent signs are doubled, since a header line reads them as constructs."
+  (let ((account (agent--new-session-account-label context)))
+    (string-replace
+     "%" "%%"
+     (concat
+      (format "New %s session in %s%s.  "
+              (agent--backend-name (plist-get context :backend))
+              (abbreviate-file-name (plist-get context :directory))
+              (if account (concat " as " account) ""))
+      (substitute-command-keys
+       "\\<agent-new-session-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account")))))
+
+(defun agent--backend-name (backend)
+  "Return the name BACKEND goes by in text: its label, else its symbol."
+  (or (when-let* ((struct (agent-backend backend)))
+        (agent-backend-label struct))
+      (symbol-name backend)))
+
+(defun agent--new-session-account-label (context)
+  "Return how the header names the account of a session in CONTEXT.
+That is the account or pool chosen in the buffer, marked as chosen, else
+the one the directory gets: the one its rule names, else the current
+selection, else the backend's default.  A pool is named and not routed,
+which happens when the session starts.  Nil when the backend has no
+accounts."
+  (let ((backend (plist-get context :backend))
+        (chosen (plist-get context :selection)))
+    (cond
+     (chosen (format "%s, chosen here" chosen))
+     ((not (agent-account-list backend)) nil)
+     ((agent-account-directory-selection backend
+                                         (plist-get context :directory)))
+     ((agent-account-current backend))
+     (t "the default account"))))
+
+(defun agent-new-session-next-backend ()
+  "Make the session being written run the next registered backend.
+An account chosen in the buffer is dropped, since accounts belong to a
+backend."
+  (interactive)
+  (let* ((context (agent--new-session-current-context))
+         (names (mapcar #'car agent-backends))
+         (next (or (cadr (memq (plist-get context :backend) names))
+                   (car names))))
+    (if (eq next (plist-get context :backend))
+        (message "No other backend is registered")
+      (agent--new-session-change :backend next :selection nil))))
+
+(defun agent--new-session-current-context ()
+  "Return where the current compose buffer's session will run.
+Signal a `user-error' in a buffer that is not writing a new session."
+  (or (and (derived-mode-p 'agent-new-session-mode)
+           agent--new-session-context)
+      (user-error "This buffer is not writing a new session")))
+
+(defun agent--new-session-change (&rest changes)
+  "Apply CHANGES to where the current compose buffer's session will run.
+CHANGES is a plist of the keys `agent--new-session-context' describes."
+  (let ((context (copy-sequence (agent--new-session-current-context))))
+    (while changes
+      (setq context (plist-put context (pop changes) (pop changes))))
+    (agent--new-session-set-context context)))
+
+(defun agent-new-session-set-directory (directory)
+  "Make the session being written run in DIRECTORY.
+A directory inside a package's build tree stands for the source it was
+built from, as for any session.  An account chosen in the buffer is
+kept."
+  (interactive
+   (list (read-directory-name
+          "Start the session in: "
+          (plist-get (agent--new-session-current-context) :directory) nil t)))
+  (agent--new-session-current-context)
+  (let ((directory (agent--session-source-directory
+                    (file-name-as-directory (expand-file-name directory)))))
+    (agent--check-start-directory directory)
+    (agent--new-session-change :directory directory)))
+
+(defun agent-new-session-set-account (selection)
+  "Make the session being written run under SELECTION.
+SELECTION names an account or a pool of the session's backend, or is nil
+for the account the session's directory gets."
+  (interactive (list (agent--new-session-read-selection)))
+  (let ((backend (plist-get (agent--new-session-current-context) :backend)))
+    (unless (or (null selection)
+                (member selection (agent-account-selection-names backend)))
+      (user-error "No %s account or pool named `%s'" backend selection))
+    (agent--new-session-change :selection selection)))
+
+(defconst agent--new-session-own-account "the directory's own"
+  "What `agent-new-session-set-account' offers for no chosen account.")
+
+(defun agent--new-session-read-selection ()
+  "Read the account or pool of the session being written, or nil for none.
+Nil stands for the account the session's directory gets."
+  (let* ((backend (plist-get (agent--new-session-current-context) :backend))
+         (names (or (agent-account-selection-names backend)
+                    (user-error "%s has no accounts configured"
+                                (agent--backend-name backend))))
+         (choice (completing-read
+                  (format "%s account: " (agent--backend-name backend))
+                  (agent-account--selection-table
+                   backend (cons agent--new-session-own-account names))
+                  nil t)))
+    (unless (equal choice agent--new-session-own-account)
+      choice)))
+
+(defun agent--new-session-send (text arg)
+  "Start the session the current compose buffer describes.
+TEXT is its first prompt, and the empty string starts it with none.  The
+session starts out of sight, by `agent--call-out-of-sight', unless ARG
+is non-nil or TEXT is empty, when it is shown as any new session is.
+
+Nothing is started with a prompt while the anger lock is active, which
+would hold the prompt back: the buffer is left as it is.  Otherwise the
+buffer leaves the screen before the session starts, so that the session
+starts from the window the prompt was written from, and is killed once
+the session has started.  When the start fails or is quit, the buffer is
+shown again with its text and the error is signaled."
+  (let ((compose (current-buffer))
+        (context (agent--new-session-current-context))
+        (prompt (unless (string-empty-p text) text)))
+    (when-let* ((refusal (and prompt (agent-anger-lock-refusal))))
+      (user-error "No session started: %s" refusal))
+    (agent--compose-hide compose)
+    (let ((session (condition-case err
+                       (with-current-buffer (window-buffer)
+                         (agent--new-session-start context prompt
+                                                   (or arg (not prompt))))
+                     ((error quit)
+                      (agent--compose-show compose)
+                      (signal (car err) (cdr err))))))
+      (kill-buffer compose)
+      (agent--new-session-started session context prompt
+                                  (or arg (not prompt))))))
+
+(defun agent--new-session-start (context prompt shown)
+  "Start a session in CONTEXT with first prompt PROMPT; return its buffer.
+CONTEXT is as `agent--new-session-context' describes and PROMPT a string
+or nil.  The session is shown when SHOWN is non-nil and otherwise starts
+out of sight.  Nothing is asked either way: a second session in the
+directory takes a free \"new-N\" name."
+  (let* ((backend (plist-get context :backend))
+         (directory (plist-get context :directory))
+         (selection (plist-get context :selection))
+         (session (agent-session-create
+                   :backend backend
+                   :directory directory
+                   :account (and selection
+                                 (agent--selected-account backend selection))
+                   :instance (agent--free-instance-name backend directory
+                                                        "new"))))
+    (if shown
+        (agent-start-session session :initial-prompt prompt)
+      (agent--call-out-of-sight #'agent-start-session session
+                                :initial-prompt prompt))))
+
+(defun agent--call-out-of-sight (function &rest arguments)
+  "Call FUNCTION with ARGUMENTS and leave the screen as it was.
+Return what FUNCTION returns.  This is how a session is started that
+nobody is to see start: nothing is asked, since `agent-inhibit-prompts'
+is bound, and the windows, the current buffer and its point are as they
+were afterwards.  Point is kept apart from the windows: putting a window
+back moves the point of its buffer to the window's, and a caller with
+point on a task's heading must still have it there.
+
+Buffers are not kept from being displayed while FUNCTION runs.  A
+backend may show its new buffer in a window and then delete that window,
+as claude-code.el does for a vterm session, and with nothing displayed
+the window it deleted would be the selected one."
+  (save-excursion
+    (save-window-excursion
+      (let ((agent-inhibit-prompts t))
+        (apply function arguments)))))
+
+(defun agent--new-session-started (buffer context prompt shown)
+  "Record that session BUFFER was started in CONTEXT with PROMPT.
+The backend becomes the one `agent-new-session' offers next, PROMPT is
+kept until the session takes it, see `agent--first-prompt', and unless
+SHOWN is non-nil the echo area names the session nobody saw start."
+  (setq agent--new-session-backend (plist-get context :backend))
+  (when prompt
+    (agent--keep-first-prompt
+     buffer (plist-put (copy-sequence context) :text prompt)))
+  (unless shown
+    (message "Started %s in %s"
+             (agent-display-name buffer)
+             (abbreviate-file-name (plist-get context :directory)))))
+
+(defun agent--keep-first-prompt (buffer kept)
+  "Keep KEPT as the first prompt session BUFFER has yet to take.
+KEPT is a value of `agent--first-prompt'."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq agent--first-prompt kept)
+      (add-hook 'kill-buffer-hook #'agent--return-first-prompt nil t))))
+
+(defun agent--forget-first-prompt (buffer)
+  "Forget the first prompt kept for session BUFFER, which has taken it."
+  (when (buffer-local-value 'agent--first-prompt buffer)
+    (with-current-buffer buffer
+      (setq agent--first-prompt nil)
+      (remove-hook 'kill-buffer-hook #'agent--return-first-prompt t))))
+
+(defun agent--return-first-prompt ()
+  "Put the first prompt the current session never took in a compose buffer.
+This runs as the session's buffer is killed.  A session that ends before
+its first turn, because its CLI could not start or was closed at a
+dialog, would take with it a prompt nobody else holds.  The text goes
+back to a compose buffer for the same backend, directory and account,
+which is not shown, and the echo area says where it is.  Nothing is
+done for a session another takes the place of.  An error is reported and
+not signaled, since it would keep the buffer from being killed."
+  (when (and agent--first-prompt (not agent-session-being-replaced))
+    (let ((kept agent--first-prompt)
+          (name (buffer-name)))
+      (setq agent--first-prompt nil)
+      (with-demoted-errors "agent: a first prompt could not be put back: %S"
+        (message "agent: %s ended before its first turn; its prompt is in %s"
+                 name (buffer-name (agent--new-session-draft kept)))))))
+
+(defun agent--new-session-draft (kept)
+  "Return a compose buffer that holds the first prompt KEPT, not shown.
+KEPT is a value of `agent--first-prompt'.  The buffer is the one
+`agent-new-session' shows, unless that holds a draft already, and then a
+new one."
+  (let* ((usual (get-buffer agent--new-session-buffer-name))
+         (buffer (if (and usual (agent--new-session-draft-p usual))
+                     (generate-new-buffer agent--new-session-buffer-name)
+                   (get-buffer-create agent--new-session-buffer-name))))
+    (with-current-buffer buffer
+      (agent-new-session-mode)
+      (erase-buffer)
+      (insert (plist-get kept :text))
+      (agent--new-session-set-context
+       (list :backend (plist-get kept :backend)
+             :directory (plist-get kept :directory)
+             :selection (plist-get kept :selection))))
+    buffer))
+
 ;;;; Tab bar
 
 (defvar agent--tab-bar-timer nil
@@ -2851,7 +3298,9 @@ backend submission hooks can fire multiple times per submission
 and on submissions that start no turn.  A `submit', `user-submit' or
 `activity' event begins a turn, so the screen of a session started with
 a first prompt is no longer looked at for a dialog holding it back; see
-`agent--watch-start-dialog'.
+`agent--watch-start-dialog'.  Any of those events, a `stop' or a
+`blocked' shows that the session has taken its first prompt, which is no
+longer kept for it; see `agent--first-prompt'.
 
 A `submit' or `user-submit' marks the agent's published status as
 stale, since a prompt sent from Emacs may give the agent new work; it
@@ -2864,6 +3313,8 @@ continues the work the status already describes."
     (run-hook-with-args 'agent-session-event-functions buffer event)
     (when (memq event '(submit user-submit activity))
       (agent--stop-start-dialog-watch buffer))
+    (when (memq event '(submit user-submit activity stop blocked))
+      (agent--forget-first-prompt buffer))
     (pcase event
       ((or 'stop 'idle-prompt 'blocked)
        (agent--session-event-awaiting-input buffer event))
@@ -6946,7 +7397,7 @@ when it is not installed."
 (transient-define-prefix agent-menu ()
   "Dispatch AI session commands."
   [["Sessions"
-    ("n" "new" agent-start-new-session)
+    ("n" "new" agent-new-session)
     ("s" "select" agent-select-session)
     ("o" "open" agent-resume)
     ("w" "waiting" agent-jump-to-waiting)

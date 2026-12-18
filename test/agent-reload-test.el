@@ -127,6 +127,11 @@ handover receipt of the scenario does.")
 (defconst agent-reload-test--keys
   '((agent-report-mode-map "C-c C-c" agent-report-send)
     (agent-report-mode-map "C-c C-k" agent-report-cancel)
+    (agent-compose-mode-map "C-c C-c" agent-compose-send)
+    (agent-compose-mode-map "C-c C-k" agent-compose-cancel)
+    (agent-new-session-mode-map "C-c C-b" agent-new-session-next-backend)
+    (agent-new-session-mode-map "C-c C-d" agent-new-session-set-directory)
+    (agent-new-session-mode-map "C-c C-a" agent-new-session-set-account)
     (agent-usage-mode-map "g" agent-usage-refresh)
     (agent-task-keys-mode-map "s" agent-act-on-tasks)
     (agent-task-keys-mode-map "o" agent-act-on-tasks-other-window)
@@ -148,6 +153,7 @@ MAP is the variable that holds the keymap.")
 (defconst agent-reload-test--maps
   '(agent-report-mode-map agent-usage-mode-map agent-snippet--keys-mode-map
     agent-scroll-keys-mode-map agent-task-keys-mode-map
+    agent-compose-mode-map agent-new-session-mode-map
     agent-session-keys-mode-map)
   "The keymaps of the package, in each of which the user binds a key.
 The last is the user's own, in which the package binds nothing.")

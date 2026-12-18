@@ -1138,13 +1138,9 @@ its decision to."
   "Start SESSION named after NAME with OPTIONS, and return its buffer.
 OPTIONS are as `agent--start-named-session' takes them.  Nothing is
 asked, and the windows, the current buffer and its point are left as
-they were.  Point is kept apart from the windows: putting a window back
-moves the point of its buffer to the window's, and a caller with point
-on a task's heading must still have it there."
-  (save-excursion
-    (save-window-excursion
-      (let ((agent-inhibit-prompts t))
-        (apply #'agent--start-named-session session name options)))))
+they were; see `agent--call-out-of-sight'."
+  (apply #'agent--call-out-of-sight #'agent--start-named-session
+         session name options))
 
 (defun agent-auto--spawn (start backend directory account-directory slug brief
                                &optional decision-file)
