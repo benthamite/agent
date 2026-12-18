@@ -2550,12 +2550,13 @@ names all three, and in the buffer
 the next backend, \\[agent-new-session-set-directory] another directory
 and \\[agent-new-session-set-account] another account or pool.
 
-\\[agent-compose-send] starts the session with the text as its first
-prompt, out of sight: the windows stay as they are and the echo area
-names the session, which is then found in the session switcher.  With a
-prefix argument, or with no text, the session is shown instead, as any
-new session is.  \\[agent-compose-cancel] gives the prompt up.  A second
-session in a directory takes a free \"new-N\" name without asking.
+\\<agent-compose-mode-map>\\[agent-compose-send] starts the session with
+the text as its first prompt, out of sight: the windows stay as they are
+and the echo area names the session, which is then found in the session
+switcher.  With a prefix argument, or with no text, the session is shown
+instead, as any new session is.  \\[agent-compose-cancel] gives the
+prompt up.  A second session in a directory takes a free \"new-N\" name
+without asking.
 
 Text left unsent in the buffer is still there, with the backend,
 directory and account it was written for, when this is called again."
@@ -2634,7 +2635,7 @@ Percent signs are doubled, since a header line reads them as constructs."
               (abbreviate-file-name (plist-get context :directory))
               (if account (concat " as " account) ""))
       (substitute-command-keys
-       "\\<agent-new-session-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account")))))
+       "\\<agent-compose-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account")))))
 
 (defun agent--backend-name (backend)
   "Return the name BACKEND goes by in text: its label, else its symbol."

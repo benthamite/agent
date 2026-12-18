@@ -127,15 +127,36 @@ Leave the compose buffer current, as the command does."
                               header-line-format))
       (should-not agent-new-session-test--started))))
 
+(defconst agent-new-session-test--keys
+  '(("C-c C-c" . agent-compose-send)
+    ("C-c C-k" . agent-compose-cancel)
+    ("C-c C-b" . agent-new-session-next-backend)
+    ("C-c C-d" . agent-new-session-set-directory)
+    ("C-c C-a" . agent-new-session-set-account))
+  "The keys of the buffer a new session's prompt is written in.")
+
 (ert-deftest agent-new-session-test-keys ()
   "The compose buffer binds sending, cancelling and the three changes."
-  (dolist (binding '(("C-c C-c" . agent-compose-send)
-                     ("C-c C-k" . agent-compose-cancel)
-                     ("C-c C-b" . agent-new-session-next-backend)
-                     ("C-c C-d" . agent-new-session-set-directory)
-                     ("C-c C-a" . agent-new-session-set-account)))
-    (should (eq (keymap-lookup agent-new-session-mode-map (car binding))
-                (cdr binding)))))
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (dolist (binding agent-new-session-test--keys)
+        (should (eq (key-binding (kbd (car binding))) (cdr binding)))))))
+
+(ert-deftest agent-new-session-test-header-names-the-keys ()
+  "The header gives every key, whether or not the mode has run before.
+The keymap of a derived mode gets its parent the first time the mode is
+turned on, so the keys are looked up in the keymap that binds them."
+  (agent-new-session-test--with-backends
+    (let ((agent-new-session-mode-map
+           (let ((map (copy-keymap agent-new-session-mode-map)))
+             (set-keymap-parent map nil)
+             map)))
+      (let ((header (agent--new-session-header
+                     '(:backend one :directory "~/repo/" :selection nil))))
+        (should-not (string-search "M-x" header))
+        (dolist (binding agent-new-session-test--keys)
+          (should (string-search (car binding) header)))))))
 
 (ert-deftest agent-new-session-test-header-doubles-percent-signs ()
   "A directory with a percent sign shows as it is in the header line."
