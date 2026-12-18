@@ -1151,6 +1151,32 @@ buffers the test made are killed."
         (agent-dashboard--draw)
         (should (= (window-total-height window) by-hand))))))
 
+(ert-deftest agent-dashboard-test-list-window-keeps-its-height ()
+  "A window that opens under the dashboard takes its lines from the preview."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "alpha" :state 'waiting)
+    (let* ((dashboard (agent-dashboard-test--open))
+           (window (get-buffer-window dashboard))
+           (preview (get-buffer-window agent-dashboard--preview-buffer-name))
+           (side (generate-new-buffer " *agent-dashboard-test-side*")))
+      (unwind-protect
+          (dolist (name '(nil "beta"))
+            (when name
+              (agent-dashboard-test--session name :state 'waiting)
+              (agent-dashboard--draw))
+            (let ((list-lines (window-total-height window))
+                  (preview-lines (window-total-height preview)))
+              (should (window-preserved-size window))
+              (let ((below (display-buffer
+                            side '(display-buffer-in-side-window
+                                   (side . bottom) (window-height . 5)))))
+                (should (= (window-total-height window) list-lines))
+                (should (< (window-total-height preview) preview-lines))
+                (delete-window below))
+              (should (= (window-total-height window) list-lines))
+              (should (= (window-total-height preview) preview-lines))))
+        (kill-buffer side)))))
+
 (ert-deftest agent-dashboard-test-exit-keys-exit-once-confirmed ()
   "The exit keys ask once, then exit the session as the menu's keys do in it."
   (agent-dashboard-test--with-sessions

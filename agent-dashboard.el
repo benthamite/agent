@@ -946,7 +946,8 @@ preview from now, whatever it showed before."
          (shown (get-buffer-window buffer 'visible)))
     (unless shown
       (display-buffer buffer (agent-dashboard--preview-action))
-      (setq agent-dashboard--fitted-rows (length agent-dashboard--drawn-rows)))
+      (setq agent-dashboard--fitted-rows (length agent-dashboard--drawn-rows))
+      (agent-dashboard--keep-list-height))
     (agent-dashboard--update-preview)
     (unless shown
       (agent-dashboard--preview-read-again))
@@ -978,16 +979,35 @@ session comes or goes."
   (let ((rows (length agent-dashboard--drawn-rows)))
     (unless (eql rows agent-dashboard--fitted-rows)
       (setq agent-dashboard--fitted-rows rows)
-      (when-let* ((window (get-buffer-window (current-buffer) 'visible))
-                  (below (window-next-sibling window))
-                  ((window-combined-p window))
-                  ((eq (window-buffer below)
-                       (get-buffer agent-dashboard--preview-buffer-name))))
+      (when-let* ((window (agent-dashboard--list-window)))
+        (window-preserve-size window nil nil)
         (adjust-window-trailing-edge
          window
-         (- (agent-dashboard--list-lines (+ (window-total-height window)
-                                            (window-total-height below)))
-            (window-total-height window)))))))
+         (- (agent-dashboard--list-lines
+             (+ (window-total-height window)
+                (window-total-height (window-next-sibling window))))
+            (window-total-height window)))
+        (agent-dashboard--keep-list-height)))))
+
+(defun agent-dashboard--list-window ()
+  "Return the list's window when the preview is the window right below it.
+That is how the dashboard lays the two out.  Nil when they are laid out
+otherwise, or when either is out of sight."
+  (when-let* ((window (get-buffer-window (current-buffer) 'visible))
+              (below (window-next-sibling window))
+              ((window-combined-p window))
+              ((eq (window-buffer below)
+                   (get-buffer agent-dashboard--preview-buffer-name))))
+    window))
+
+(defun agent-dashboard--keep-list-height ()
+  "Have the list's window keep its height while the preview is below it.
+A window that opens under the two, as the menu's does, then takes its
+lines from the preview and leaves every session in sight, and closing it
+gives the list back no fewer lines than it had.  Emacs keeps the height
+only as long as the window shows the list at that height."
+  (when-let* ((window (agent-dashboard--list-window)))
+    (window-preserve-size window nil t)))
 
 (defun agent-dashboard--preview-buffer ()
   "Return the preview buffer, making it when there is none."
