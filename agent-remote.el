@@ -915,8 +915,9 @@ of a refused reply."
 (defun agent-remote--attach (request)
   "Save the base64 image in REQUEST's JSON body and return its file name.
 The body's `data' holds a JPEG or PNG image, which goes to a temporary
-file only this user can read.  A reply naming the file gives it to the
-session.  The system's temporary-file cleanup removes the file."
+file only this user can read, as an image pasted into a prompt does; see
+`agent--save-image'.  A reply naming the file gives it to the session.
+The system's temporary-file cleanup removes the file."
   (let* ((data (alist-get 'data (agent-remote--json-body request)))
          (bytes (and (stringp data)
                      (<= (length data) agent-remote--attachment-limit)
@@ -924,10 +925,7 @@ session.  The system's temporary-file cleanup removes the file."
          (extension (and bytes (agent-remote--image-extension bytes))))
     (unless extension
       (user-error "Not a JPEG or PNG image of a usable size"))
-    (let ((file (make-temp-file "agent-remote-" nil extension))
-          (coding-system-for-write 'binary))
-      (write-region bytes nil file nil 'silent)
-      (list :ok t :path file))))
+    (list :ok t :path (agent--save-image bytes extension))))
 
 (defun agent-remote--image-extension (bytes)
   "Return the file extension for image BYTES, or nil if not a known image."
