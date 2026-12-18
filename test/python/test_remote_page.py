@@ -442,13 +442,31 @@ class RemotePageTest(unittest.TestCase):
             (state) => ({ id: state, name: state, backend: "claude-code", account: "a",
                           state, changed: 0, snoozed: true }));
           renderSessions();
-          return [...document.querySelectorAll('.card.snoozed')].map((c) => [
-            getComputedStyle(c).borderLeftColor,
-            getComputedStyle(c.querySelector('.badge')).backgroundColor]); }""")
-        stripes = [stripe for stripe, _ in colors]
-        badges = [badge for _, badge in colors]
-        self.assertEqual(len(set(stripes)), 3)
-        self.assertEqual(badges, ["rgb(63, 185, 80)", "rgb(181, 138, 60)", "rgb(248, 81, 73)"])
+          return [...document.querySelectorAll('.card.snoozed')].map(
+            (c) => getComputedStyle(c).borderLeftColor); }""")
+        self.assertEqual(len(colors), 3)
+        self.assertEqual(len(set(colors)), 3)
+
+    def test_cards_show_the_time_at_the_right_and_no_state_label(self):
+        cards = self.page.evaluate("""() => {
+          const now = Date.now() / 1000;
+          show('list-view');
+          listSessions = [["waiting", "a", 5], ["background-waiting", "long ".repeat(40), 7260],
+                          ["busy", "b", 864060], ["unknown", "c", 190]].map(
+            ([state, account, ago]) => ({ id: state, name: "n", backend: "claude-code",
+                                          account, state, changed: now - ago }));
+          renderSessions();
+          return [...document.querySelectorAll('.card')].map((c) => {
+            const age = c.querySelector('.age').getBoundingClientRect();
+            const meta = c.querySelector('.meta').getBoundingClientRect();
+            return { right: age.right, width: age.width, age: c.querySelector('.age').textContent,
+                     apart: meta.right <= age.left, badge: !!c.querySelector('.badge') }; }); }""")
+        self.assertEqual({c["age"] for c in cards}, {"5s", "2h", "10d", "3m"})
+        self.assertEqual(len({c["right"] for c in cards}), 1)
+        for c in cards:
+            self.assertGreater(c["width"], 0)
+            self.assertTrue(c["apart"])
+            self.assertFalse(c["badge"])
 
     def test_names_have_the_whole_first_row(self):
         rows = self.page.evaluate("""() => {
@@ -458,13 +476,13 @@ class RemotePageTest(unittest.TestCase):
           show('list-view');
           const c = document.querySelector('.card');
           const card = { name: box(c.querySelector('.name')),
-                         badge: box(c.querySelector('.badge')), card: box(c) };
+                         age: box(c.querySelector('.age')), card: box(c) };
           return { header, card }; }""")
         header, card = rows["header"], rows["card"]
         self.assertGreaterEqual(header["new"]["top"], header["title"]["bottom"])
         self.assertGreaterEqual(header["badge"]["top"], header["title"]["bottom"])
         self.assertLess(header["new"]["right"], header["badge"]["left"])
-        self.assertGreaterEqual(card["badge"]["top"], card["name"]["bottom"])
+        self.assertGreaterEqual(card["age"]["top"], card["name"]["bottom"])
         self.assertGreater(card["name"]["width"], card["card"]["width"] * 0.8)
 
     def test_no_glyph_a_phone_font_lacks(self):

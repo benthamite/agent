@@ -58,12 +58,13 @@
   .card .main { flex: 1; min-width: 0; }
   .card .name { font-size: 17px; font-weight: 600; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
-  /* The state badge shares the second row with the details, so the name
-     above has the card's whole width. */
+  /* The stripe's color is the only sign of the state, so the second row has
+     room for the time at its right end, where the times of all cards align. */
   .card .details { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
   .card .meta { flex: 1; min-width: 0; font-size: 13px; color: var(--muted);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card .badge { padding: 2px 8px; }
+  .card .age { flex: none; font-size: 13px; color: var(--muted);
+    font-variant-numeric: tabular-nums; }
   .card .icon { display: inline-block; width: 18px; height: 18px;
     margin-right: 6px; vertical-align: -2px; }
   .card .icon svg { width: 100%; height: 100%; display: block; }
@@ -728,14 +729,14 @@ function card(s) {
   name.append(s.name);
   const meta = document.createElement("div");
   meta.className = "meta";
-  meta.textContent = [icon ? "" : s.backend, s.account, age(s.changed)]
+  meta.textContent = [icon ? "" : s.backend, s.account]
     .filter(Boolean).join(" · ");
-  const badge = document.createElement("span");
-  badge.className = "badge " + s.state;
-  badge.textContent = STATE_LABEL[s.state] || s.state;
+  const time = document.createElement("span");
+  time.className = "age";
+  time.textContent = age(s.changed);
   const details = document.createElement("div");
   details.className = "details";
-  details.append(meta, badge);
+  details.append(meta, time);
   main.append(name, details);
   button.append(main);
   button.addEventListener("click", () => openSession(s));
