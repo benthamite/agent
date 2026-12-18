@@ -192,6 +192,8 @@ Source: SVG Repo (CC0).")
   :session-history #'agent-codex--session-history
   :interrupt #'agent-codex--interrupt
   :step-effort #'agent-codex--step-effort
+  :models #'agent-codex--models
+  :efforts #'agent-codex--efforts
   :resume #'codex-resume)
 
 ;;;; Functions
@@ -587,12 +589,16 @@ this account."
 (declare-function codex--directory "codex" ())
 
 (cl-defun agent-codex--start-session (session &key initial-prompt resume-id
-                                              fork terminal-backend)
+                                              fork terminal-backend
+                                              model effort)
   "Start the Codex session described by SESSION; return its buffer.
 SESSION is an `agent-session'.  INITIAL-PROMPT is submitted as the
 first user message.  RESUME-ID resumes that session id, or forks it
 into a new session when FORK is non-nil.  TERMINAL-BACKEND overrides
-`codex-terminal-backend' for this session.  The session account is
+`codex-terminal-backend' for this session.  MODEL and EFFORT are the
+model and the reasoning effort the session runs from its first turn,
+each a string, or nil for the ones Codex is set up to use; see
+`agent-codex--call-with-settings'.  The session account is
 bound as `agent-account--starting' by `agent-start-session' so
 environment hooks see it at spawn time.  Signal a `user-error' when
 asked to fork a RESUME-ID that has not produced a transcript yet,
@@ -607,15 +613,100 @@ Run at least one turn in it, then branch again"
   (setf (agent-session-directory session)
         (agent--session-source-directory
          (or (agent-session-directory session) (codex--directory))))
-  (let ((buffer (codex-start-session
-                 :directory (agent-session-directory session)
-                 :instance-name (agent-session-instance session)
-                 :initial-prompt initial-prompt
-                 :resume-id resume-id
-                 :fork fork
-                 :terminal-backend terminal-backend)))
+  (let ((buffer (agent-codex--call-with-settings
+                 model effort
+                 (lambda ()
+                   (codex-start-session
+                    :directory (agent-session-directory session)
+                    :instance-name (agent-session-instance session)
+                    :initial-prompt initial-prompt
+                    :resume-id resume-id
+                    :fork fork
+                    :terminal-backend terminal-backend)))))
     (agent--set-session buffer session)
     buffer))
+
+(defun agent-codex--call-with-settings (model effort start)
+  "Call START, which starts a session, so that it runs MODEL at EFFORT.
+Return the session's buffer, which START returns.  MODEL and EFFORT are
+strings, and a nil one leaves that setting as it is.
+
+`codex-model' and `codex-reasoning-effort' are bound while START runs,
+which is when a terminal session's command line is built from them.  An
+app-server session reads them later, in its own buffer, when it asks the
+server for its thread and at each turn, once this function has returned.
+So they are also set there, before Emacs reads any answer of the server:
+a binding alone left such a session at the effort of its account's
+config."
+  (let ((buffer (let ((codex-model (or model codex-model))
+                      (codex-reasoning-effort
+                       (or effort codex-reasoning-effort)))
+                  (funcall start))))
+    (with-current-buffer buffer
+      (when model
+        (setq-local codex-model model))
+      (when effort
+        (setq-local codex-reasoning-effort effort)))
+    buffer))
+
+;;;;; Models and efforts offered for a new session
+
+(defconst agent-codex--catalogue-lifetime 3600
+  "Seconds for which Codex's model catalogue is kept once read.")
+
+(defvar agent-codex--catalogue nil
+  "Codex's model catalogue as last read, or nil.
+A cons (TIME . MODELS): MODELS is the list `agent-codex--read-catalogue'
+returned at float time TIME.")
+
+(defun agent-codex--models ()
+  "Return the models Codex lists for a new session, as `:models'."
+  (mapcar (lambda (model) (alist-get 'slug model))
+          (seq-filter (lambda (model)
+                        (equal (alist-get 'visibility model) "list"))
+                      (agent-codex--catalogue))))
+
+(defun agent-codex--efforts (model)
+  "Return the reasoning efforts of MODEL, lowest first, as `:efforts'.
+MODEL is a model's name, or nil for the model a session gets when none
+is named: the one the account's config names, else the first Codex
+lists.  Signal a `user-error' for a model the catalogue does not hold."
+  (let* ((catalogue (agent-codex--catalogue))
+         (name (or model (agent-codex--read-config-model)))
+         (entry (if name
+                    (seq-find (lambda (entry)
+                                (equal (alist-get 'slug entry) name))
+                              catalogue)
+                  (car catalogue))))
+    (unless entry
+      (user-error "Codex's catalogue has no model named `%s'" name))
+    (mapcar (lambda (level) (alist-get 'effort level))
+            (alist-get 'supported_reasoning_levels entry))))
+
+(defun agent-codex--catalogue ()
+  "Return Codex's model catalogue, read at most once an hour.
+A list of alists, one per model, as `codex debug models' prints them."
+  (let ((now (float-time)))
+    (unless (and agent-codex--catalogue
+                 (< (- now (car agent-codex--catalogue))
+                    agent-codex--catalogue-lifetime))
+      (setq agent-codex--catalogue (cons now (agent-codex--read-catalogue))))
+    (cdr agent-codex--catalogue)))
+
+(defun agent-codex--read-catalogue ()
+  "Return the models `codex debug models' prints, a list of alists.
+Signal a `user-error' when the command fails or prints something else."
+  (with-temp-buffer
+    (let ((status (call-process (or codex-program "codex") nil
+                                (list t nil) nil "debug" "models")))
+      (goto-char (point-min))
+      (or (and (eql status 0)
+               (ignore-errors
+                 (alist-get 'models
+                            (json-parse-buffer :object-type 'alist
+                                               :array-type 'list))))
+          (user-error "Codex's model catalogue could not be read (%s)"
+                      status)))))
 
 (defun agent-codex--session-identity (buffer)
   "Return the session id of the Codex session in BUFFER, or nil."

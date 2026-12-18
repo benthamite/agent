@@ -1283,6 +1283,119 @@ so it must not be read as waiting."
                        "~/repo/codex-capture-session-test/"))
         (should (equal (agent-session-instance session) "default"))))))
 
+(ert-deftest agent-codex-test-start-session-sets-model-and-effort ()
+  "A model and an effort hold while the session starts and in its buffer after.
+A terminal session builds its command line from them as it starts; an
+app-server session reads them in its buffer later, for its thread and
+for each turn."
+  (let ((buffer (generate-new-buffer " *codex-test-session*"))
+        (codex-model "configured")
+        (codex-reasoning-effort nil)
+        during)
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-account-sync) #'ignore)
+                  ((symbol-function 'codex-start-session)
+                   (lambda (&rest _)
+                     (setq during (list codex-model codex-reasoning-effort))
+                     buffer)))
+          (agent-start-session
+           (agent-session-create :backend 'codex :directory "/tmp/project/"
+                                 :instance "fix")
+           :model "gpt-test" :effort "xhigh")
+          (should (equal during '("gpt-test" "xhigh")))
+          (should (equal (buffer-local-value 'codex-model buffer) "gpt-test"))
+          (should (equal (buffer-local-value 'codex-reasoning-effort buffer)
+                         "xhigh"))
+          (should (equal (list codex-model codex-reasoning-effort)
+                         '("configured" nil))))
+      (kill-buffer buffer))))
+
+(ert-deftest agent-codex-test-start-session-leaves-unset-settings-alone ()
+  "A session given no model and no effort gets nothing of its own."
+  (let ((buffer (generate-new-buffer " *codex-test-session*"))
+        (codex-model "configured")
+        (codex-reasoning-effort "low")
+        during)
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-account-sync) #'ignore)
+                  ((symbol-function 'codex-start-session)
+                   (lambda (&rest _)
+                     (setq during (list codex-model codex-reasoning-effort))
+                     buffer)))
+          (agent-start-session
+           (agent-session-create :backend 'codex :directory "/tmp/project/"
+                                 :instance "fix")
+           :effort "high")
+          (should (equal during '("configured" "high")))
+          (should-not (local-variable-p 'codex-model buffer))
+          (should (equal (buffer-local-value 'codex-reasoning-effort buffer)
+                         "high")))
+      (kill-buffer buffer))))
+
+(defconst agent-codex-test--catalogue
+  "{\"models\":[
+ {\"slug\":\"first\",\"visibility\":\"list\",
+  \"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"high\"}]},
+ {\"slug\":\"hidden\",\"visibility\":\"hide\",
+  \"supported_reasoning_levels\":[{\"effort\":\"medium\"}]},
+ {\"slug\":\"second\",\"visibility\":\"list\",
+  \"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"max\"}]}]}"
+  "What `codex debug models' prints, cut down to what is read of it.")
+
+(defmacro agent-codex-test--with-catalogue (calls &rest body)
+  "Run BODY with `codex debug models' printing the test catalogue.
+CALLS is a variable that counts how often the command is run."
+  (declare (indent 1) (debug t))
+  `(let ((agent-codex--catalogue nil)
+         (,calls 0))
+     (cl-letf (((symbol-function 'call-process)
+                (lambda (_program _infile _destination _display &rest arguments)
+                  (should (equal arguments '("debug" "models")))
+                  (setq ,calls (1+ ,calls))
+                  (insert agent-codex-test--catalogue)
+                  0)))
+       ,@body)))
+
+(ert-deftest agent-codex-test-models-and-efforts-come-from-the-catalogue ()
+  "The models Codex lists are offered, each with its own effort levels."
+  (agent-codex-test--with-catalogue calls
+    (let ((backend (agent-backend 'codex)))
+      (should (equal (funcall (agent-backend-models backend))
+                     '("first" "second")))
+      (should (equal (funcall (agent-backend-efforts backend) "second")
+                     '("low" "max")))
+      (should (equal (funcall (agent-backend-efforts backend) "hidden")
+                     '("medium")))
+      (should-error (funcall (agent-backend-efforts backend) "gone")
+                    :type 'user-error)
+      (cl-letf (((symbol-function 'agent-codex--read-config-model)
+                 (lambda (&rest _) "second")))
+        (should (equal (funcall (agent-backend-efforts backend) nil)
+                       '("low" "max"))))
+      (cl-letf (((symbol-function 'agent-codex--read-config-model) #'ignore))
+        (should (equal (funcall (agent-backend-efforts backend) nil)
+                       '("low" "high"))))
+      (should (= calls 1)))))
+
+(ert-deftest agent-codex-test-catalogue-is-read-again-after-an-hour ()
+  "The catalogue is kept for an hour, then read again."
+  (agent-codex-test--with-catalogue calls
+    (agent-codex--models)
+    (setcar agent-codex--catalogue
+            (- (float-time) agent-codex--catalogue-lifetime 1))
+    (agent-codex--models)
+    (should (= calls 2))))
+
+(ert-deftest agent-codex-test-unreadable-catalogue-is-an-error ()
+  "A failed command, or output that is no catalogue, is reported."
+  (let ((agent-codex--catalogue nil))
+    (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 1)))
+      (should-error (agent-codex--models) :type 'user-error))
+    (cl-letf (((symbol-function 'call-process)
+               (lambda (&rest _) (insert "not json") 0)))
+      (should-error (agent-codex--models) :type 'user-error))
+    (should-not agent-codex--catalogue)))
+
 (ert-deftest agent-codex-test-start-session-binds-account-and-records-session ()
   "Bind the starting account and attach the session to the new buffer."
   (let ((buffer (generate-new-buffer " *codex-test-session*"))

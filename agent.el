@@ -198,7 +198,8 @@ command.")
   session-history screen-state
   ;; New slots go last: a running Emacs that reloads this file keeps its
   ;; registered backends, and earlier slots must stay where they were.
-  icon-svg interrupt turn-end-background-p step-effort resumable-p)
+  icon-svg interrupt turn-end-background-p step-effort resumable-p
+  models efforts)
 
 (defvar agent-backends nil
   "Alist of registered AI backends.
@@ -291,6 +292,15 @@ a nonzero integer DELTA that moves the session's reasoning effort DELTA
 levels up, or down when DELTA is negative, stopping at the highest or
 lowest level.  `agent-effort-increase' and `agent-effort-decrease'
 dispatch on it.
+
+A backend whose sessions can be given a model and a reasoning effort as
+they start provides the optional keys `:models' and `:efforts', and its
+`:start-session' function then takes the keys `:model' and `:effort',
+each a string.  `:models' is a function of no argument that returns the
+names of the models to offer, and `:efforts' a function of a model's
+name, or nil for the model a session gets when none is named, that
+returns that model's effort levels, lowest first.  The compose buffer of
+`agent-new-session' offers them.
 
 Multi-account backends provide the optional account keys read by
 `agent-account': `:account-env-var' (environment variable naming
@@ -2651,6 +2661,29 @@ one session: the choice is not remembered."
                  (symbol :tag "Backend"))
   :group 'agent)
 
+(defcustom agent-new-session-models nil
+  "The model of a session that `agent-new-session' starts, by backend.
+An alist of (BACKEND . MODEL): BACKEND a symbol that names a backend and
+MODEL the name its CLI takes, such as (claude-code . \"opus\").  A
+backend with no entry starts with the model its CLI is set up to use.
+`agent-new-session-set-model' changes the model in the compose buffer
+for that one session: the choice is not remembered."
+  :type '(alist :key-type (symbol :tag "Backend")
+                :value-type (string :tag "Model"))
+  :group 'agent)
+
+(defcustom agent-new-session-efforts nil
+  "The effort of a session that `agent-new-session' starts, by backend.
+An alist of (BACKEND . EFFORT): BACKEND a symbol that names a backend
+and EFFORT one of its reasoning effort levels, such as
+\(claude-code . \"high\").  A backend with no entry starts at the effort
+its CLI is set up to use.  `agent-new-session-set-effort' changes the
+effort in the compose buffer for that one session: the choice is not
+remembered."
+  :type '(alist :key-type (symbol :tag "Backend")
+                :value-type (string :tag "Effort"))
+  :group 'agent)
+
 (defconst agent--new-session-buffer-name "*agent-new-session*"
   "Name of the buffer in which the first prompt of a new session is written.")
 
@@ -2658,7 +2691,10 @@ one session: the choice is not remembered."
   "Where the session this compose buffer describes will run.
 A plist.  `:backend' is the backend's name and `:directory' the
 directory.  `:selection' is the account or pool chosen in the buffer,
-or nil for the one `agent-start-session' takes for the directory.")
+or nil for the one `agent-start-session' takes for the directory.
+`:model' and `:effort' are the model and the reasoning effort the
+session starts with, each a string, or nil for the one the backend's CLI
+is set up to use.")
 
 (defvar-local agent--first-prompt nil
   "The first prompt of this session while its first turn has not begun.
@@ -2680,6 +2716,10 @@ back in a compose buffer.")
             #'agent-new-session-set-directory)
 (keymap-set agent-new-session-mode-map "C-c C-a"
             #'agent-new-session-set-account)
+(keymap-set agent-new-session-mode-map "C-c C-o"
+            #'agent-new-session-set-model)
+(keymap-set agent-new-session-mode-map "C-c C-e"
+            #'agent-new-session-set-effort)
 
 (define-derived-mode agent-new-session-mode agent-compose-mode "Agent-New"
   "Mode for writing the first prompt of a new session.
@@ -2698,7 +2738,11 @@ here runs in; under the account that directory gets.  In the buffer
 \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] takes
 the next backend, \\[agent-new-session-set-directory] another directory
 and \\[agent-new-session-set-account] another account or pool; the echo
-area then names all three.
+area then names all three.  \\[agent-new-session-set-model] gives the
+session a model and \\[agent-new-session-set-effort] a reasoning effort,
+which it has from its first turn; without them it starts with those of
+`agent-new-session-models' and `agent-new-session-efforts', else with
+the ones its CLI is set up to use.
 
 \\<agent-compose-mode-map>\\[agent-compose-send] starts the session with
 the text as its first prompt, out of sight: the windows stay as they are
@@ -2709,7 +2753,8 @@ prompt up.  A second session in a directory takes a free \"new-N\" name
 without asking.
 
 Text left unsent in the buffer is still there, with the backend,
-directory and account it was written for, when this is called again."
+directory, account, model and effort it was written for, when this is
+called again."
   (interactive)
   (agent--compose-new-session (agent--new-session-default-context)))
 
@@ -2729,16 +2774,27 @@ sessions, such as the dashboard, sets it.")
 
 (defun agent--new-session-default-context ()
   "Return where a session started from the current buffer would run.
-See `agent--new-session-context'.  No account is chosen.  A buffer says
-where itself with `agent--new-session-context-function'."
-  (or (and agent--new-session-context-function
-           (funcall agent--new-session-context-function))
-      (let ((backend (agent--new-session-default-backend)))
-        (list :backend backend
-              :directory (or (agent--ambient-directory backend)
-                             (agent--session-source-directory
-                              default-directory))
-              :selection nil))))
+See `agent--new-session-context'.  No account is chosen, and the model
+and effort are the backend's in `agent-new-session-models' and
+`agent-new-session-efforts'.  A buffer says where itself with
+`agent--new-session-context-function'."
+  (let ((context
+         (or (and agent--new-session-context-function
+                  (funcall agent--new-session-context-function))
+             (let ((backend (agent--new-session-default-backend)))
+               (list :backend backend
+                     :directory (or (agent--ambient-directory backend)
+                                    (agent--session-source-directory
+                                     default-directory))
+                     :selection nil)))))
+    (append context (agent--new-session-preset (plist-get context :backend)))))
+
+(defun agent--new-session-preset (backend)
+  "Return the model and effort a new session of BACKEND starts with.
+A plist of `:model' and `:effort', each the backend's entry in
+`agent-new-session-models' and `agent-new-session-efforts', or nil."
+  (list :model (alist-get backend agent-new-session-models)
+        :effort (alist-get backend agent-new-session-efforts)))
 
 (defun agent--new-session-default-backend ()
   "Return the backend `agent-new-session' offers in the current buffer.
@@ -2780,9 +2836,10 @@ is made ready for a session in CONTEXT."
 
 (defun agent--new-session-header ()
   "Return the header line of a compose buffer for a new session.
-It gives the keys alone, so that a window of ordinary width shows them all."
+It gives the keys alone, each in a word or two, so that a window of
+ordinary width shows them all: 138 columns with the keys as shipped."
   (substitute-command-keys
-   "\\<agent-compose-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\[agent-compose-attach-image] image, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account"))
+   "\\<agent-compose-mode-map>\\[agent-compose-send] start (\\[universal-argument] shows it), \\[agent-compose-cancel] cancel, \\[agent-compose-attach-image] image, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] dir, \\[agent-new-session-set-account] account, \\[agent-new-session-set-model] model, \\[agent-new-session-set-effort] effort"))
 
 (defun agent--backend-name (backend)
   "Return the name BACKEND goes by in text: its label, else its symbol."
@@ -2810,7 +2867,8 @@ accounts."
 (defun agent-new-session-next-backend ()
   "Make the session being written run the next registered backend.
 An account chosen in the buffer is dropped, since accounts belong to a
-backend."
+backend, and so are its model and effort, for those the next backend has
+in `agent-new-session-models' and `agent-new-session-efforts'."
   (interactive)
   (let* ((context (agent--new-session-current-context))
          (names (mapcar #'car agent-backends))
@@ -2818,7 +2876,8 @@ backend."
                    (car names))))
     (if (eq next (plist-get context :backend))
         (message "No other backend is registered")
-      (agent--new-session-change :backend next :selection nil))))
+      (apply #'agent--new-session-change :backend next :selection nil
+             (agent--new-session-preset next)))))
 
 (defun agent--new-session-current-context ()
   "Return where the current compose buffer's session will run.
@@ -2838,12 +2897,17 @@ The echo area says what the session will be, as the header line does not."
     (message "%s" (agent--new-session-description context))))
 
 (defun agent--new-session-description (context)
-  "Return a sentence that says what session CONTEXT describes."
-  (let ((account (agent--new-session-account-label context)))
-    (format "New %s session in %s%s"
+  "Return a sentence that says what session CONTEXT describes.
+A model or an effort is named only when the session is given one."
+  (let ((account (agent--new-session-account-label context))
+        (model (plist-get context :model))
+        (effort (plist-get context :effort)))
+    (format "New %s session in %s%s%s%s"
             (agent--backend-name (plist-get context :backend))
             (abbreviate-file-name (plist-get context :directory))
-            (if account (concat " as " account) ""))))
+            (if account (concat " as " account) "")
+            (if model (concat ", on " model) "")
+            (if effort (format ", at %s effort" effort) ""))))
 
 (defun agent-new-session-set-directory (directory)
   "Make the session being written run in DIRECTORY.
@@ -2889,6 +2953,83 @@ Nil stands for the account the session's directory gets."
     (unless (equal choice agent--new-session-own-account)
       choice)))
 
+(defconst agent--new-session-own-setting "the CLI's own"
+  "What the compose buffer offers for no chosen model or effort.")
+
+(defun agent-new-session-set-model (model)
+  "Make the session being written start with MODEL.
+MODEL is a name the backend's CLI takes, or nil for the model the CLI is
+set up to use.  Interactively the backend's models are offered, and any
+other name may be typed.  An effort chosen in the buffer is kept when
+MODEL has that level, and dropped when it has not."
+  (interactive (list (agent--new-session-read-setting
+                      "model" (agent--new-session-models) nil)))
+  (let ((effort (plist-get (agent--new-session-current-context) :effort)))
+    (agent--new-session-models)
+    (agent--new-session-change
+     :model model
+     :effort (and effort
+                  (car (member effort (agent--new-session-efforts model)))))))
+
+(defun agent-new-session-set-effort (effort)
+  "Make the session being written start at reasoning effort EFFORT.
+EFFORT is one of the levels of the session's model, or nil for the
+effort the backend's CLI is set up to use."
+  (interactive
+   (list (agent--new-session-read-setting
+          "effort"
+          (agent--new-session-efforts
+           (plist-get (agent--new-session-current-context) :model))
+          t)))
+  (let ((levels (agent--new-session-efforts
+                 (plist-get (agent--new-session-current-context) :model))))
+    (unless (or (null effort) (member effort levels))
+      (user-error "No effort level named `%s': the levels are %s"
+                  effort (string-join levels ", ")))
+    (agent--new-session-change :effort effort)))
+
+(defun agent--new-session-models ()
+  "Return the models the backend of the session being written offers.
+Signal a `user-error' when its sessions take no model as they start."
+  (let ((backend (plist-get (agent--new-session-current-context) :backend)))
+    (funcall (or (agent-backend-models (agent-backend backend))
+                 (user-error "A %s session takes no model as it starts"
+                             (agent--backend-name backend))))))
+
+(defun agent--new-session-efforts (model)
+  "Return the effort levels of MODEL for the session being written.
+MODEL is a model's name, or nil for the one the backend's CLI is set up
+to use.  Signal a `user-error' when the backend's sessions take no
+effort as they start."
+  (let ((backend (plist-get (agent--new-session-current-context) :backend)))
+    (funcall (or (agent-backend-efforts (agent-backend backend))
+                 (user-error "A %s session takes no effort as it starts"
+                             (agent--backend-name backend)))
+             model)))
+
+(defun agent--new-session-read-setting (what choices require-match)
+  "Read the WHAT of the session being written among CHOICES, or nil.
+WHAT is the word the prompt names the setting by.  Nil stands for the
+one the backend's CLI is set up to use, which is offered first.  A text
+that is not among CHOICES is refused when REQUIRE-MATCH is non-nil."
+  (let* ((backend (plist-get (agent--new-session-current-context) :backend))
+         (choice (completing-read
+                  (format "%s %s: " (agent--backend-name backend) what)
+                  (agent--new-session-setting-table
+                   (cons agent--new-session-own-setting choices))
+                  nil require-match)))
+    (unless (or (string-empty-p choice)
+                (equal choice agent--new-session-own-setting))
+      choice)))
+
+(defun agent--new-session-setting-table (choices)
+  "Return a completion table of CHOICES that keeps them in their order."
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        '(metadata (display-sort-function . identity)
+                   (cycle-sort-function . identity))
+      (complete-with-action action choices string predicate))))
+
 (defun agent--new-session-send (text arg)
   "Start the session the current compose buffer describes.
 TEXT is its first prompt, and the empty string starts it with none.  The
@@ -2923,7 +3064,8 @@ shown again with its text and the error is signaled."
 CONTEXT is as `agent--new-session-context' describes and PROMPT a string
 or nil.  The session is shown when SHOWN is non-nil and otherwise starts
 out of sight.  Nothing is asked either way: a second session in the
-directory takes a free \"new-N\" name."
+directory takes a free \"new-N\" name.  The backend is passed the model
+and the effort CONTEXT sets, and neither key otherwise."
   (let* ((backend (plist-get context :backend))
          (directory (plist-get context :directory))
          (selection (plist-get context :selection))
@@ -2933,11 +3075,22 @@ directory takes a free \"new-N\" name."
                    :account (and selection
                                  (agent--selected-account backend selection))
                    :instance (agent--free-instance-name backend directory
-                                                        "new"))))
+                                                        "new")))
+         (options (append (list :initial-prompt prompt)
+                          (agent--new-session-start-settings context))))
     (if shown
-        (agent-start-session session :initial-prompt prompt)
-      (agent--call-out-of-sight #'agent-start-session session
-                                :initial-prompt prompt))))
+        (apply #'agent-start-session session options)
+      (apply #'agent--call-out-of-sight #'agent-start-session session
+             options))))
+
+(defun agent--new-session-start-settings (context)
+  "Return the start options for the model and effort CONTEXT names.
+A plist of `:model' and `:effort', with only the ones CONTEXT sets: a
+backend that takes neither is never passed a key it does not know."
+  (append (when-let* ((model (plist-get context :model)))
+            (list :model model))
+          (when-let* ((effort (plist-get context :effort)))
+            (list :effort effort))))
 
 (defun agent--call-out-of-sight (function &rest arguments)
   "Call FUNCTION with ARGUMENTS and leave the screen as it was.
@@ -3018,7 +3171,9 @@ new one."
       (setq agent--new-session-context
             (list :backend (plist-get kept :backend)
                   :directory (plist-get kept :directory)
-                  :selection (plist-get kept :selection))))
+                  :selection (plist-get kept :selection)
+                  :model (plist-get kept :model)
+                  :effort (plist-get kept :effort))))
     buffer))
 
 ;;;; Tab bar

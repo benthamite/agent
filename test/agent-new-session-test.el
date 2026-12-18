@@ -47,16 +47,27 @@ As a backend does, make the session's buffer, show it and return it."
                          backend)))
               (mapcar #'car agent-new-session-test--started)))
 
-(defun agent-new-session-test--register (backend label)
-  "Register BACKEND, labeled LABEL, which starts sessions in ~/repo/project/."
-  (agent-register-backend
+(defun agent-new-session-test--register (backend label &rest slots)
+  "Register BACKEND, labeled LABEL, which starts sessions in ~/repo/project/.
+SLOTS are further keys of the backend, as `agent-register-backend' takes
+them."
+  (apply
+   #'agent-register-backend
    backend
    :label label
    :buffer-p (lambda (buffer)
                (memq buffer (agent-new-session-test--sessions backend)))
    :find-all-buffers (lambda () (agent-new-session-test--sessions backend))
    :ambient-directory (lambda () "~/repo/project/")
-   :start-session #'agent-new-session-test--start))
+   :start-session #'agent-new-session-test--start
+   slots))
+
+(defun agent-new-session-test--efforts (model)
+  "Return the effort levels of MODEL for the backend `one' of the tests.
+The model \"beta\" has no \"medium\" level."
+  (if (equal model "beta")
+      '("low" "high")
+    '("low" "medium" "high")))
 
 (defun agent-new-session-test--compose-buffers ()
   "Return every buffer in which a new session's prompt is being written."
@@ -67,18 +78,25 @@ As a backend does, make the session's buffer, show it and return it."
 
 (defmacro agent-new-session-test--with-backends (&rest body)
   "Run BODY with the backends `one' and `two' registered, `one' first.
-Each starts a plain buffer and shows it, as a backend does.  Nothing may
+Each starts a plain buffer and shows it, as a backend does.  A session
+of `one' can be given a model, \"alpha\" or \"beta\", and an effort as
+it starts; one of `two' cannot, and neither has one set.  Nothing may
 be asked: a question in the minibuffer fails the test.  The windows are
 put back afterwards, and the buffers the tests made are killed."
   (declare (indent 0) (debug t))
   `(let ((agent-backends nil)
          (agent-new-session-backend nil)
+         (agent-new-session-models nil)
+         (agent-new-session-efforts nil)
          (agent-new-session-test--started nil)
          (agent-new-session-test--fail nil)
          (kill-ring nil)
          (kill-ring-yank-pointer nil))
      (agent-new-session-test--register 'two "Two")
-     (agent-new-session-test--register 'one "One")
+     (agent-new-session-test--register
+      'one "One"
+      :models (lambda () '("alpha" "beta"))
+      :efforts #'agent-new-session-test--efforts)
      (unwind-protect
          (save-window-excursion
            (cl-letf (((symbol-function 'completing-read)
@@ -121,7 +139,7 @@ Leave the compose buffer current, as the command does."
       (should (equal (buffer-string) ""))
       (should (equal agent--new-session-context
                      '(:backend one :directory "~/repo/project/"
-                                :selection nil)))
+                                :selection nil :model nil :effort nil)))
       (should (string-prefix-p "C-c C-c start" header-line-format))
       (should-not agent-new-session-test--started))))
 
@@ -136,14 +154,14 @@ Leave the compose buffer current, as the command does."
       (agent-new-session)
       (should (equal agent--new-session-context
                      '(:backend two :directory "~/repo/other/"
-                                :selection nil)))
+                                :selection nil :model nil :effort nil)))
       (agent--compose-hide (current-buffer)))
     (with-temp-buffer
       (setq-local agent--new-session-context-function #'ignore)
       (agent-new-session)
       (should (equal agent--new-session-context
                      '(:backend one :directory "~/repo/project/"
-                                :selection nil))))))
+                                :selection nil :model nil :effort nil))))))
 
 (ert-deftest agent-new-session-test-buffer-says-where-a-compose-buffer-shows ()
   "A buffer with a layout of its own says how a compose buffer is shown."
@@ -176,7 +194,9 @@ Leave the compose buffer current, as the command does."
     ("C-c C-k" . agent-compose-cancel)
     ("C-c C-b" . agent-new-session-next-backend)
     ("C-c C-d" . agent-new-session-set-directory)
-    ("C-c C-a" . agent-new-session-set-account))
+    ("C-c C-a" . agent-new-session-set-account)
+    ("C-c C-o" . agent-new-session-set-model)
+    ("C-c C-e" . agent-new-session-set-effort))
   "The keys of the buffer a new session's prompt is written in.")
 
 (ert-deftest agent-new-session-test-keys ()
@@ -235,6 +255,147 @@ turned on, so the keys are looked up in the keymap that binds them."
       (should-not (plist-get agent--new-session-context :selection))
       (agent-new-session-next-backend)
       (should (eq (plist-get agent--new-session-context :backend) 'one)))))
+
+;;;; Model and effort
+
+(ert-deftest agent-new-session-test-header-fits-an-ordinary-window ()
+  "The header with every key is no wider than 140 columns."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (should (<= (length header-line-format) 140)))))
+
+(ert-deftest agent-new-session-test-model-and-effort-reach-the-backend ()
+  "A model and an effort set in the buffer are what the session starts with."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session-test--write "do the thing")
+      (agent-test-helper-with-messages messages
+        (agent-new-session-set-model "beta")
+        (agent-new-session-set-effort "high")
+        (should (string-search
+                 "New One session in ~/repo/project/, on beta, at high effort"
+                 messages)))
+      (agent-compose-send)
+      (let ((options (nth 2 (agent-new-session-test--latest))))
+        (should (equal (plist-get options :initial-prompt) "do the thing"))
+        (should (equal (plist-get options :model) "beta"))
+        (should (equal (plist-get options :effort) "high"))))))
+
+(ert-deftest agent-new-session-test-no-setting-passes-no-key ()
+  "A session given no model and no effort starts as it did without them."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session-test--write "do the thing")
+      (agent-new-session-set-model "beta")
+      (agent-new-session-set-model nil)
+      (agent-test-helper-with-messages messages
+        (agent-new-session-set-effort nil)
+        (should (string-search "New One session in ~/repo/project/" messages))
+        (should-not (string-search " on " messages))
+        (should-not (string-search "effort" messages)))
+      (agent-compose-send)
+      (should (equal (nth 2 (agent-new-session-test--latest))
+                     '(:initial-prompt "do the thing"))))))
+
+(ert-deftest agent-new-session-test-effort-belongs-to-the-model ()
+  "An effort the model lacks is refused, and dropped when the model changes."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (agent-new-session-set-effort "medium")
+      (agent-new-session-set-model "beta")
+      (should-not (plist-get agent--new-session-context :effort))
+      (should-error (agent-new-session-set-effort "medium") :type 'user-error)
+      (agent-new-session-set-effort "high")
+      (agent-new-session-set-model "alpha")
+      (should (equal (plist-get agent--new-session-context :effort) "high"))
+      (should (equal (plist-get agent--new-session-context :model) "alpha")))))
+
+(ert-deftest agent-new-session-test-model-and-effort-are-offered ()
+  "The backend's models and the model's efforts are offered, the CLI's own first.
+Another model's name may be typed; an effort must be one of the levels."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session)
+      (let (asked answer)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt table _predicate require-match &rest _)
+                     (push (list prompt (all-completions "" table)
+                                 require-match)
+                           asked)
+                     answer)))
+          (setq answer "gamma-2")
+          (call-interactively #'agent-new-session-set-model)
+          (should (equal (car asked)
+                         '("One model: "
+                           ("the CLI's own" "alpha" "beta") nil)))
+          (should (equal (plist-get agent--new-session-context :model)
+                         "gamma-2"))
+          (setq answer "beta")
+          (call-interactively #'agent-new-session-set-model)
+          (setq answer "high")
+          (call-interactively #'agent-new-session-set-effort)
+          (should (equal (car asked)
+                         '("One effort: " ("the CLI's own" "low" "high") t)))
+          (should (equal (plist-get agent--new-session-context :effort)
+                         "high"))
+          (setq answer "the CLI's own")
+          (call-interactively #'agent-new-session-set-effort)
+          (call-interactively #'agent-new-session-set-model)
+          (should-not (plist-get agent--new-session-context :model))
+          (should-not (plist-get agent--new-session-context :effort)))))))
+
+(ert-deftest agent-new-session-test-backend-without-models-says-so ()
+  "A backend whose sessions take no model or effort refuses both."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (let ((agent-new-session-backend 'two))
+        (agent-new-session))
+      (should (string-search
+               "A Two session takes no model"
+               (cadr (should-error
+                      (call-interactively #'agent-new-session-set-model)
+                      :type 'user-error))))
+      (should-error (agent-new-session-set-model "alpha") :type 'user-error)
+      (should-error (agent-new-session-set-effort "high") :type 'user-error)
+      (should-not (plist-get agent--new-session-context :model)))))
+
+(ert-deftest agent-new-session-test-options-set-the-model-and-effort ()
+  "A backend's entries in the two options are what its sessions start with.
+The next backend's replace them, and one chosen in the buffer is not kept."
+  (agent-new-session-test--with-backends
+    (let ((agent-new-session-models '((one . "alpha")))
+          (agent-new-session-efforts '((one . "medium") (two . "max"))))
+      (with-temp-buffer
+        (agent-new-session-test--write "do the thing")
+        (should (equal (plist-get agent--new-session-context :model) "alpha"))
+        (should (equal (plist-get agent--new-session-context :effort) "medium"))
+        (agent-new-session-set-model "beta")
+        (agent-new-session-next-backend)
+        (should-not (plist-get agent--new-session-context :model))
+        (should (equal (plist-get agent--new-session-context :effort) "max"))
+        (agent-new-session-next-backend)
+        (should (equal (plist-get agent--new-session-context :model) "alpha"))
+        (should (equal (plist-get agent--new-session-context :effort) "medium"))
+        (agent-compose-send)
+        (let ((options (nth 2 (agent-new-session-test--latest))))
+          (should (equal (plist-get options :model) "alpha"))
+          (should (equal (plist-get options :effort) "medium")))))))
+
+(ert-deftest agent-new-session-test-untaken-prompt-keeps-its-model ()
+  "A prompt whose session ends before its first turn comes back with its settings."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (agent-new-session-test--write "do the thing")
+      (agent-new-session-set-model "beta")
+      (agent-new-session-set-effort "low")
+      (agent-compose-send))
+    (kill-buffer (car (agent-new-session-test--latest)))
+    (with-current-buffer agent--new-session-buffer-name
+      (should (equal (buffer-string) "do the thing"))
+      (should (equal (plist-get agent--new-session-context :model) "beta"))
+      (should (equal (plist-get agent--new-session-context :effort) "low")))))
 
 (ert-deftest agent-new-session-test-lone-backend-has-no-next ()
   "With one backend registered the backend stays and the user is told."
@@ -604,7 +765,8 @@ buffer name then records as \"default\"."
         (let ((session (agent-new-session-test--start-with "go")))
           (should (equal (buffer-local-value 'agent--first-prompt session)
                          '(:backend one :directory "~/repo/project/"
-                                    :selection nil :text "go")))
+                                    :selection nil :model nil
+                                    :effort nil :text "go")))
           (agent-session-event session event)
           (should-not (buffer-local-value 'agent--first-prompt session))
           (agent-test-helper-with-messages messages
@@ -677,7 +839,8 @@ is looked at, and it reports the end of the turn as `idle-prompt'."
               (should (equal (buffer-string) "look into\nthe failing job"))
               (should (equal agent--new-session-context
                              '(:backend two :directory "~/repo/project/"
-                                        :selection nil)))
+                                        :selection nil :model nil
+                                        :effort nil)))
               (should (eq agent--compose-send-function
                           #'agent--new-session-send)))))))))
 

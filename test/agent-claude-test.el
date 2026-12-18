@@ -2303,6 +2303,62 @@ Run the hook as session UUID with state files in STATUS-DIR."
             (should (eq (agent-session buffer) session))))
       (kill-buffer buffer))))
 
+;;;;; Model and effort
+
+(ert-deftest agent-claude-test-start-session-passes-model-and-effort ()
+  "A model and an effort become switches, ahead of the first prompt."
+  (let ((buffer (generate-new-buffer " *claude-test-session*"))
+        captured)
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-account-sync) #'ignore)
+                  ((symbol-function 'claude-code--start)
+                   (lambda (_arg switches &optional _force-prompt _force-switch)
+                     (push switches captured)
+                     buffer)))
+          (let ((start (lambda (&rest options)
+                         (apply #'agent-start-session
+                                (agent-session-create :backend 'claude-code
+                                                      :directory "/tmp/project/"
+                                                      :instance "fix")
+                                options)
+                         (car captured))))
+            (should (equal (funcall start :model "opus" :effort "high"
+                                    :initial-prompt "--model sonnet")
+                           '("--model" "opus" "--effort" "high"
+                             "--" "--model sonnet")))
+            (should (equal (funcall start :effort "max") '("--effort" "max")))
+            (should (equal (funcall start :model "haiku") '("--model" "haiku")))
+            (should-not (funcall start))))
+      (kill-buffer buffer))))
+
+(ert-deftest agent-claude-test-model-survives-the-vterm-shell ()
+  "With the vterm terminal a model's name comes through the shell unchanged."
+  (let ((claude-code-terminal-backend 'vterm)
+        (model "claude-opus-5-5[1m]"))
+    (should (equal (with-temp-buffer
+                     (call-process
+                      "/bin/sh" nil t nil "-c"
+                      (concat "sh -c 'printf \"%s\\0\" \"$@\"' sh "
+                              (mapconcat #'identity
+                                         (agent-claude--setting-arguments
+                                          model "high")
+                                         " ")))
+                     (split-string (buffer-string) "\0" t))
+                   (list "--model" model "--effort" "high"))))
+  (let ((claude-code-terminal-backend 'eat))
+    (should (equal (agent-claude--setting-arguments "a[1m]" nil)
+                   '("--model" "a[1m]")))))
+
+(ert-deftest agent-claude-test-models-and-efforts-offered ()
+  "The backend offers the option's models and the CLI's effort levels."
+  (let ((backend (agent-backend 'claude-code))
+        (agent-claude-models '("opus" "sonnet")))
+    (should (equal (funcall (agent-backend-models backend)) '("opus" "sonnet")))
+    (should (equal (funcall (agent-backend-efforts backend) "opus")
+                   '("low" "medium" "high" "xhigh" "max")))
+    (should (equal (funcall (agent-backend-efforts backend) nil)
+                   agent-claude-effort-levels))))
+
 ;;;;; The first prompt
 
 (defconst agent-claude-test--prompts

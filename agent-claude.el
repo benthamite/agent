@@ -263,6 +263,8 @@ Source: lobehub/lobe-icons (MIT).")
   :screen-state #'agent-claude-cli-screen-state
   :interrupt #'agent-claude--interrupt
   :step-effort #'agent-claude--step-effort
+  :models #'agent-claude--models
+  :efforts #'agent-claude--efforts
   :prepare-fork #'agent-claude--prepare-fork
   :resumable-p #'agent-claude--resumable-p
   :resume #'claude-code-resume)
@@ -1497,6 +1499,24 @@ the account-wide usage poller is running."
 
 (defconst agent-claude-effort-levels '("low" "medium" "high" "xhigh" "max")
   "Claude Code's effort levels, lowest first, as `/effort' takes them.")
+
+(defcustom agent-claude-models '("fable" "opus" "sonnet" "haiku")
+  "The models offered for a new Claude Code session.
+Each is a name the CLI's `--model' takes: an alias, which stands for the
+latest model of its kind, or a model's full name.  The CLI has no
+command that lists them, so the list is kept here; a name outside it can
+still be typed where the models are offered."
+  :type '(repeat string)
+  :group 'agent-claude)
+
+(defun agent-claude--models ()
+  "Return the models offered for a new session, as `:models'."
+  agent-claude-models)
+
+(defun agent-claude--efforts (_model)
+  "Return Claude Code's effort levels, lowest first, as `:efforts'.
+They are the levels the CLI's `--effort' takes, whatever the model."
+  agent-claude-effort-levels)
 
 (defvar-local agent-claude--requested-effort nil
   "The last effort level stepped to, or nil.
@@ -2755,12 +2775,15 @@ interactively."
 ;;;;; Parameterized session start
 
 (cl-defun agent-claude--start-session (session &key initial-prompt resume-id
-                                               fork)
+                                               fork model effort)
   "Start the Claude Code session described by SESSION; return its buffer.
 SESSION is an `agent-session'.  INITIAL-PROMPT is passed to the Claude
 CLI as the opening user message, as text whatever it begins with; see
 `agent-claude--prompt-arguments'.  RESUME-ID resumes that session id.
-FORK non-nil adds `--fork-session' to a resume.  The session account
+FORK non-nil adds `--fork-session' to a resume.  MODEL and EFFORT are
+the model and the effort level the session runs from its first turn,
+each a string the CLI's `--model' and `--effort' take, or nil for the
+ones the CLI is set up to use.  The session account
 is bound as `agent-account--starting' by `agent-start-session' so
 environment hooks see it at spawn time.
 
@@ -2787,6 +2810,7 @@ since exited would otherwise send the session's status elsewhere."
                        (list "attach" attach-id)
                      (append (when resume-id (list "--resume" resume-id))
                              (when fork (list "--fork-session"))
+                             (agent-claude--setting-arguments model effort)
                              (agent-claude--prompt-arguments initial-prompt))))
          (buffer (let ((claude-code-program-switches
                         (unless attach-id claude-code-program-switches)))
@@ -2801,6 +2825,27 @@ since exited would otherwise send the session's status elsewhere."
     (agent--set-session buffer session)
     buffer))
 
+(defun agent-claude--setting-arguments (model effort)
+  "Return the CLI arguments that start a session on MODEL at EFFORT.
+Each is a string or nil, and a nil one adds nothing.  With the vterm
+terminal the values are quoted for the shell, as a first prompt is: a
+model's full name may hold characters the shell reads, such as the
+brackets of a context-window suffix."
+  (append (when model
+            (list "--model" (agent-claude--terminal-argument model)))
+          (when effort
+            (list "--effort" (agent-claude--terminal-argument effort)))))
+
+(defun agent-claude--terminal-argument (value)
+  "Return VALUE as the terminal in use must be given it.
+With the vterm terminal that is VALUE quoted for the shell, because
+claude-code.el joins the arguments of a vterm session into one shell
+command without quoting them.  The eat terminal passes each argument to
+the program as it is."
+  (if (eq claude-code-terminal-backend 'vterm)
+      (shell-quote-argument value)
+    value))
+
 (defun agent-claude--prompt-arguments (prompt)
   "Return the CLI arguments that make PROMPT the session's first message.
 They are \"--\" and PROMPT, or nil when PROMPT is nil.  After \"--\" the
@@ -2809,14 +2854,10 @@ not read as an option, which the CLI would refuse to start with.  They
 go last: a switch added later belongs before the \"--\", where
 `agent-claude--split-prompt' lets its callers put it.
 
-With the vterm terminal PROMPT is quoted for the shell, because
-claude-code.el joins the arguments of a vterm session into one shell
-command without quoting them.  The eat terminal passes each argument to
-the program as it is."
+With the vterm terminal PROMPT is quoted for the shell; see
+`agent-claude--terminal-argument'."
   (when prompt
-    (list "--" (if (eq claude-code-terminal-backend 'vterm)
-                   (shell-quote-argument prompt)
-                 prompt))))
+    (list "--" (agent-claude--terminal-argument prompt))))
 
 (defun agent-claude--conversation-resume-id (session resume-id fork)
   "Return the id to resume for RESUME-ID, recording it in SESSION.
