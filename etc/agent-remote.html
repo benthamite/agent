@@ -19,8 +19,6 @@
   .view.active { display: flex; }
   header { display: flex; align-items: center; gap: 10px; padding: 12px 14px;
     background: var(--panel); border-bottom: 1px solid var(--line); min-height: 56px; }
-  header h1 { font-size: 18px; margin: 0; flex: 1; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap; }
   .status { font-size: 13px; color: var(--muted); }
   .status.error { color: var(--error); }
   #list { flex: 1; overflow-y: auto; padding: 12px; display: flex;
@@ -61,7 +59,8 @@
   /* The stripe's color is the only sign of the state, so the second row has
      room for the account and the time at its right end.  The time has one
      width on every card, so the accounts beside it end at one edge. */
-  .card .details { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+  .card .details { display: flex; align-items: center; gap: 8px; margin-top: 4px;
+    min-height: 18px; }
   .card .meta { flex: 1; min-width: 0; font-size: 13px; color: var(--muted);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card .account { flex: 0 1 auto; max-width: 50%; font-size: 13px;
@@ -90,15 +89,7 @@
   .card .fast.on { color: #ffd43b; }
   .card .fast svg { width: 100%; height: 100%; display: block; }
   .card .icon svg { width: 100%; height: 100%; display: block; }
-  .badge { font-size: 12px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: .04em; padding: 4px 8px; border-radius: 8px;
-    background: var(--panel-2); color: var(--muted); white-space: nowrap; }
-  .badge.waiting { background: var(--waiting); color: #1a1200; }
-  .badge.background-waiting { background: var(--bg-waiting); color: #1a1200; }
-  .badge.busy { background: var(--busy); color: #fff; }
   .empty { color: var(--muted); text-align: center; margin-top: 40px; }
-  .back { background: var(--panel-2); border-radius: 10px; padding: 8px 12px;
-    font-size: 18px; }
   /* Scroll anchoring would double the correction loadOlder makes. */
   #output { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none;
     padding: 10px 12px; background: var(--bg); }
@@ -215,16 +206,16 @@
   .send { height: 44px; padding: 0 18px; border-radius: 12px;
     background: var(--accent); color: #fff; font-weight: 600; }
   .send:disabled { opacity: .5; }
-  .title { flex: 1; min-width: 0; display: flex; flex-direction: column;
-    align-items: flex-start; gap: 3px; }
-  .title h1 { flex: none; max-width: 100%; }
-  .title .badge { font-size: 10px; padding: 2px 6px; }
-  /* The badge and the buttons share the second row, so the session's name
-     above has the header's whole width. */
-  .title-row { align-self: stretch; display: flex; align-items: center;
-    justify-content: space-between; gap: 8px; }
-  .actions-bar { display: flex; gap: 6px; flex: 0 0 auto; }
-  .title-row .toggle { padding: 5px 10px; }
+  /* An open session is headed by its card, where the list has it, only less
+     tall, and by a row of buttons. */
+  #session-head { flex-direction: column; align-items: stretch; gap: 8px;
+    padding: 8px 12px; background: var(--bg); }
+  #session-card { min-height: 0; padding: 10px 14px; }
+  #session-card:active { background: var(--panel); }
+  .actions-bar { display: flex; align-items: stretch; gap: 6px; }
+  .actions-bar .toggle { padding: 5px 12px; }
+  .actions-bar .back { font-size: 18px; line-height: 1; }
+  #session-status { margin-left: auto; align-self: center; }
   .toggle { background: var(--panel-2); border-radius: 10px; padding: 8px 9px;
     font-size: 13px; }
   .toggle.danger { color: var(--error); }
@@ -326,19 +317,15 @@
 </section>
 
 <section id="session-view" class="view">
-  <header>
-    <button class="back" id="back" aria-label="Back">‹</button>
-    <div class="title">
-      <h1 id="session-title"></h1>
-      <div class="title-row">
-        <div class="actions-bar">
-          <button class="toggle" id="new">New</button>
-          <button class="toggle" id="restart">Restart</button>
-          <button class="toggle danger" id="exit">Exit</button>
-          <button class="toggle bell" id="notify" hidden></button>
-        </div>
-        <span id="session-badge" class="badge"></span>
-      </div>
+  <header id="session-head">
+    <div id="session-card" class="card"></div>
+    <div class="actions-bar">
+      <button class="toggle back" id="back" aria-label="Back">‹</button>
+      <button class="toggle" id="new">New</button>
+      <button class="toggle" id="restart">Restart</button>
+      <button class="toggle danger" id="exit">Exit</button>
+      <button class="toggle bell" id="notify" hidden></button>
+      <span id="session-status" class="status"></span>
     </div>
   </header>
   <div id="conversation">
@@ -461,10 +448,9 @@ const MORE_KEYS = [
 ];
 // What a dialog or picker takes, besides the digits of its options.
 const CARD_KEYS = [["up", "↑"], ["down", "↓"], ["enter", "Enter"], ["esc", "Esc"]];
-const STATE_LABEL = { "waiting": "waiting", "background-waiting": "bg work",
-                      "busy": "busy", "unknown": "?" };
 const STATE_ORDER = { "waiting": 0, "background-waiting": 1, "unknown": 2, "busy": 3 };
 let current = null;
+let currentName = ""; // Of the open session, with its project.
 let timer = null;
 const ORDER_KEY = "agent-remote-order";
 // How the list is sorted: `by' is "manual", the order sessions were
@@ -779,7 +765,14 @@ function fastMark(fast) {
 
 function card(s) {
   const button = document.createElement("button");
-  button.className = "card " + s.state + (s.snoozed ? " snoozed" : "");
+  fillCard(button, s);
+  button.addEventListener("click", () => openSession(s));
+  return button;
+}
+
+// Draw session S as a card in EL: in the list, or above the open session.
+function fillCard(el, s) {
+  el.className = "card " + (s.state || "unknown") + (s.snoozed ? " snoozed" : "");
   const main = document.createElement("div");
   main.className = "main";
   const name = document.createElement("div");
@@ -806,9 +799,21 @@ function card(s) {
   time.textContent = age(s.changed);
   details.append(effortBars(s.effort), fastMark(s.fast), meta, account, time);
   main.append(name, details);
-  button.append(main);
-  button.addEventListener("click", () => openSession(s));
-  return button;
+  el.replaceChildren(main);
+}
+
+// Head the open session with its card.  S may have no more than a name, until
+// the first refresh tells the rest.
+function renderSessionHead(s) {
+  currentName = s.name;
+  fillCard($("session-card"), s);
+  setStatus("session-status", "");
+}
+
+// Say that the open session went out of reach: its state is not known then.
+function showSessionTrouble(text) {
+  $("session-card").classList.remove("waiting", "background-waiting", "busy");
+  setStatus("session-status", text, true);
 }
 
 // A touch on a card is a tap, a scroll, a swipe or, after a long press, a
@@ -985,7 +990,7 @@ function show(viewId) {
 function openSession(s, replace) {
   current = s.id;
   setViewing(s.id);
-  $("session-title").textContent = s.name;
+  renderSessionHead(s);
   resetSessionView();
   showDraft(s.id);
   show("session-view");
@@ -1073,7 +1078,7 @@ async function refreshSession(forceBottom) {
       + (after === null ? "" : "&after=" + after);
     const data = await api(query);
     if (id !== current || state !== past) return;
-    $("session-title").textContent = data.name;
+    renderSessionHead(data);
     const out = $("output");
     const atBottom = isOutputAtBottom();
     const live = $("live");
@@ -1092,17 +1097,12 @@ async function refreshSession(forceBottom) {
     }
     renderScreenState(data, forceBottom);
     if (forceBottom || atBottom) scrollOutputToBottom();
-    const badge = $("session-badge");
-    badge.className = "badge " + data.state;
-    badge.textContent = STATE_LABEL[data.state] || data.state;
     retryIfUnavailable();
   } catch (e) {
     if (id !== current) return;
     // An exited session disappears; go back to the list.
     if (e.message.startsWith("No such session")) { history.back(); return; }
-    const badge = $("session-badge");
-    badge.className = "badge";
-    badge.textContent = "offline";
+    showSessionTrouble("Offline");
   }
 }
 
@@ -2255,7 +2255,7 @@ async function doNew(choice, button) {
       history.pushState({ session: data.id }, "");
       show("session-view");
     }
-    $("session-title").textContent = data.name;
+    renderSessionHead(data);
     followSession(data.id);
     schedule();
   } catch (e) {
@@ -2266,7 +2266,7 @@ async function doNew(choice, button) {
 }
 
 function openExit() {
-  if (current) openExitFor({ id: current, name: $("session-title").textContent });
+  if (current) openExitFor({ id: current, name: currentName });
 }
 
 function openExitFor(s) {
@@ -2353,13 +2353,12 @@ window.agentOpenSession = (id, name) => {
     refreshSession(true);
     return;
   }
-  openSession({ id, name }, current !== null);
+  openSession(listSessions.find((s) => s.id === id) || { id, name },
+              current !== null);
 };
 
 function alertError(e) {
-  const badge = $("session-badge");
-  badge.className = "badge";
-  badge.textContent = "error";
+  showSessionTrouble("Error");
   const text = "[agent-remote] " + e.message;
   if (past && showsConversation()) {
     $("messages").append(messageElement({ role: "tool", text }));

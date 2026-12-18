@@ -537,20 +537,54 @@ class RemotePageTest(unittest.TestCase):
         self.assertEqual(len({c["width"] for c in cards}), 1)
         self.assertTrue(all(c["between"] for c in cards))
 
+    def test_open_session_is_headed_by_its_card(self):
+        head = """() => { const el = $('session-card'); return {
+          html: el.innerHTML, className: el.className, status: $('session-status').textContent }; }"""
+        session = {"name": "p:fix", "project": "p", "account": "b", "effort": "high",
+                   "fast": True, "changed": 0}
+        for state in ("waiting", "background-waiting", "busy", "unknown"):
+            self.poll(dict(output(state=state), **session))
+            shown = self.page.evaluate(head)
+            listed = self.page.evaluate(
+                "(s) => { const el = card(s); return { html: el.innerHTML, className: el.className }; }",
+                dict(SESSION, state=state, **session))
+            self.assertEqual(shown, dict(listed, status=""))
+            self.assertIn(state, shown["className"])
+        self.assertEqual(self.text("#session-card .name"), "fix")
+        self.assertEqual(self.page.evaluate("document.querySelectorAll('.badge').length"), 0)
+        self.page.click("#exit")
+        self.assertEqual(self.text("#exit-note"), "p:fix")
+
+    def test_unreachable_session_says_so_and_recovers(self):
+        self.poll(output(state="busy"))
+        self.page.evaluate("() => { api = ((real) => (path) => path.includes('/api/output')"
+                           " && window.down ? Promise.reject(new Error('gone')) : real(path))(api); }")
+        self.page.evaluate("window.down = true")
+        self.poll()
+        self.assertEqual(self.text("#session-status"), "Offline")
+        self.assertNotIn("busy", self.page.evaluate("$('session-card').className"))
+        self.assertEqual(self.text("#session-card .name"), "fixture")
+        self.page.evaluate("window.down = false")
+        self.poll()
+        self.assertEqual(self.text("#session-status"), "")
+        self.assertIn("busy", self.page.evaluate("$('session-card').className"))
+
     def test_names_have_the_whole_first_row(self):
         rows = self.page.evaluate("""() => {
           const box = (el) => el.getBoundingClientRect();
-          const header = { title: box($('session-title')), new: box($('new')),
-                           badge: box($('session-badge')) };
+          const header = { card: box($('session-card')), new: box($('new')),
+                           name: box(document.querySelector('#session-card .name')) };
           show('list-view');
           const c = document.querySelector('.card');
           const card = { name: box(c.querySelector('.name')),
                          age: box(c.querySelector('.age')), card: box(c) };
           return { header, card }; }""")
         header, card = rows["header"], rows["card"]
-        self.assertGreaterEqual(header["new"]["top"], header["title"]["bottom"])
-        self.assertGreaterEqual(header["badge"]["top"], header["title"]["bottom"])
-        self.assertLess(header["new"]["right"], header["badge"]["left"])
+        self.assertGreaterEqual(header["new"]["top"], header["card"]["bottom"])
+        self.assertEqual((header["card"]["left"], header["card"]["width"]),
+                         (card["card"]["left"], card["card"]["width"]))
+        self.assertEqual((header["name"]["left"], header["name"]["width"]),
+                         (card["name"]["left"], card["name"]["width"]))
         self.assertGreaterEqual(card["age"]["top"], card["name"]["bottom"])
         self.assertGreater(card["name"]["width"], card["card"]["width"] * 0.8)
 
