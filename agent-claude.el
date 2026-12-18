@@ -5,7 +5,7 @@
 ;; Author: Pablo Stafforini
 ;; URL: https://github.com/benthamite/agent
 ;; Version: 0.1
-;; Package-Requires: ((claude-code "0.1") (consult "1.0") (agent "0.1"))
+;; Package-Requires: ((claude-code "0.1") (consult "1.0"))
 
 ;; This file is NOT part of GNU Emacs.
 

@@ -8,16 +8,26 @@ Each backend ships a global minor mode (`agent-claude-mode`, `agent-codex-mode`)
 
 ## Installation
 
-With `package-vc`:
+`agent-transcript` and `codex` are in no package archive, so each needs a recipe of its own.
+
+With `package-vc`, and [MELPA](https://melpa.org/#/getting-started) among your archives:
 
 ```emacs-lisp
+(use-package agent-transcript
+  :vc (:url "https://github.com/benthamite/agent-transcript" :rev :newest))
+(use-package codex
+  :vc (:url "https://github.com/benthamite/codex" :rev :newest))
 (use-package agent
-  :vc (:url "https://github.com/benthamite/agent"))
+  :vc (:url "https://github.com/benthamite/agent" :rev :newest))
 ```
 
 With Elpaca:
 
 ```emacs-lisp
+(use-package agent-transcript
+  :ensure (:host github :repo "benthamite/agent-transcript"))
+(use-package codex
+  :ensure (:host github :repo "benthamite/codex"))
 (use-package agent
   :ensure (:host github :repo "benthamite/agent"))
 ```
@@ -25,6 +35,10 @@ With Elpaca:
 With straight.el:
 
 ```emacs-lisp
+(use-package agent-transcript
+  :straight (:host github :repo "benthamite/agent-transcript"))
+(use-package codex
+  :straight (:host github :repo "benthamite/codex"))
 (use-package agent
   :straight (:host github :repo "benthamite/agent"))
 ```

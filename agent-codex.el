@@ -5,7 +5,7 @@
 ;; Author: Pablo Stafforini
 ;; URL: https://github.com/benthamite/agent
 ;; Version: 0.1
-;; Package-Requires: ((codex "0.1") (agent "0.1"))
+;; Package-Requires: ((codex "0.1"))
 
 ;; This file is NOT part of GNU Emacs.
 
