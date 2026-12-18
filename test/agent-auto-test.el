@@ -2797,6 +2797,25 @@ The session the task records is not shown in its place."
         (should (equal sent (list "Fix it\n\nThe body." buffer)))
         (should (= (length agent-auto-test--started) 1))))))
 
+(ert-deftest agent-auto-test-reply-from-emacs-attends-the-session ()
+  "A reply the user sends from Emacs makes an unattended session his.
+One a program passes on with `agent-reply' leaves it unattended."
+  (agent-auto-test--with root
+    (pcase-let ((`(,_file . ,buffer) (agent-auto-test--started-task root)))
+      (agent-auto-test--take-text)
+      (agent-session-event buffer 'submit)
+      (agent-session-event buffer 'stop)
+      (let ((agent-session-input-state-functions
+             (list (lambda (_buffer) (list :box t)))))
+        (should-not (agent-reply "from the phone" buffer))
+        (should (buffer-local-value 'agent-auto--unattended buffer))
+        (should (agent-session-snoozed-p buffer))
+        (agent-session-event buffer 'stop)
+        (should-not (agent-reply-as-user "from Emacs" buffer))
+        (should (equal (caar agent-auto-test--submitted) "from Emacs"))
+        (should-not (buffer-local-value 'agent-auto--unattended buffer))
+        (should-not (agent-session-snoozed-p buffer))))))
+
 ;;;; Sessions that close themselves
 
 (defun agent-auto-test--unattended-task (root)

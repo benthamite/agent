@@ -811,12 +811,23 @@ trailing slash, matching the directory form the backend CLIs encode
 in their native buffer names."
   (abbreviate-file-name (file-name-as-directory (file-truename directory))))
 
+(defvar-local agent--session-started-at nil
+  "When this session's buffer got its identity, as a float time, or nil.
+`agent--set-session' sets it the first time the buffer is given an
+identity, which is when the session starts or is first seen.  A buffer
+that takes the place of another in `agent-handoff' or a restart keeps
+the time of the one it replaces, since the session goes on in it.  Nil
+for a session that had its identity before this variable existed.")
+
 (defun agent--set-session (buffer session)
   "Store SESSION as BUFFER's `agent--session' and return SESSION.
 Also cache SESSION's backend symbol in `agent--backend' and
 install `agent--session-teardown' so every captured or started
-session releases its resources exactly once."
+session releases its resources exactly once.  A buffer given its first
+identity gets the time in `agent--session-started-at'."
   (with-current-buffer buffer
+    (unless (or agent--session agent--session-started-at)
+      (setq agent--session-started-at (float-time)))
     (setq agent--session session)
     (setq agent--backend (agent-session-backend session)))
   (agent--install-session-teardown buffer)
@@ -856,6 +867,10 @@ start another in its place.  Each variable in this list that has a
 buffer-local value in the buffer killed gets the same value in the new
 buffer, so a module that keeps what it knows about a session in a
 buffer-local variable keeps knowing it across the replacement.")
+
+;; Added at each load, since the `defvar' above leaves a list that is
+;; already there as it is.
+(add-to-list 'agent-session-inherited-variables 'agent--session-started-at)
 
 (defvar agent-session-being-replaced nil
   "Non-nil while a session's buffer is killed for another to take its place.
@@ -3702,6 +3717,60 @@ Black and white are not.  The answer does not depend on the display."
     (and (apply #'= values)
          (< 0 (car values) 65535))))
 
+(defconst agent--screen-state-lines 300
+  "Lines of a session's screen `agent-session-screen-state' reads by default.")
+
+(defun agent-session-screen-state (buffer &optional text)
+  "Return what the screen of session BUFFER shows, as its backend reads it.
+The value is what the backend's `:screen-state' function returns: a
+plist as `agent-claude-cli-screen-state' documents, with the spinner,
+the message being written, the input box and a dialog that shows in its
+place.  It is nil for a backend that reads no screen.  TEXT is the
+screen's text when the caller already holds it, as `agent-screen-tail'
+returns it, and defaults to the screen's last
+`agent--screen-state-lines' lines."
+  (when-let* ((backend (agent--detect-backend buffer))
+              (struct (agent-backend backend))
+              (function (agent-backend-screen-state struct)))
+    (funcall function
+             (or text (agent-screen-tail buffer agent--screen-state-lines)))))
+
+(defconst agent-session-keys
+  '(("enter" . "\r") ("esc" . "\e") ("tab" . "\t") ("shift-tab" . "\e[Z")
+    ("up" . "\e[A") ("down" . "\e[B") ("left" . "\e[D") ("right" . "\e[C")
+    ("ctrl-c" . "\C-c") ("backspace" . "\d")
+    ("0" . "0") ("1" . "1") ("2" . "2") ("3" . "3") ("4" . "4") ("5" . "5")
+    ("6" . "6") ("7" . "7") ("8" . "8") ("9" . "9")
+    ("y" . "y") ("n" . "n"))
+  "Alist mapping the names of the keys a session can be sent to terminal input.
+`agent-session-send-key' sends them.")
+
+(defun agent-session-send-key (buffer key)
+  "Send the key named KEY to session BUFFER.
+KEY is one of the names in `agent-session-keys'; any other signals a
+`user-error'.  This is how a dialog on the session's screen is answered
+from outside its terminal.  An escape goes through the backend's
+`:interrupt' function when it has one, so the session notices when the
+escape interrupts a running turn, and so it reaches a session that has
+no terminal.  Any other key needs a terminal, and signals a `user-error'
+for a session without one; see `agent-session-terminal-p'."
+  (let* ((input (or (cdr (assoc key agent-session-keys))
+                    (user-error "Unknown key: %s" key)))
+         (backend (agent-backend (agent--detect-backend buffer)))
+         (interrupt (and (equal key "esc") backend
+                         (agent-backend-interrupt backend))))
+    (if interrupt
+        (funcall interrupt buffer)
+      (unless (agent-session-terminal-p buffer)
+        (user-error "Session has no terminal to send keys to"))
+      (with-current-buffer buffer
+        (eat-term-send-string eat-terminal input)))))
+
+(defun agent-session-terminal-p (buffer)
+  "Return non-nil when session BUFFER has a terminal that takes keys."
+  (with-current-buffer buffer
+    (and (agent--eat-terminal-p) t)))
+
 ;;;; Session replies
 
 (defconst agent--reply-chunk-bytes 262144
@@ -4016,6 +4085,20 @@ does stop it."
       (agent-anger-lock-refusal)
       (agent--set-draft-aside buffer)
       (ignore (agent-submit text buffer))))
+
+(defun agent-reply-as-user (text buffer)
+  "Submit TEXT to session BUFFER as a prompt the user wrote for it in Emacs.
+Return what `agent-reply' returns, which sends it: nil when TEXT was
+submitted, or else why it was not.  A submitted TEXT also counts as the
+user's own prompt, as one typed in the session's terminal does: the
+event `user-submit' follows it, which cancels a before-exit chain armed
+in BUFFER and makes a session started unattended the user's.
+`agent-reply' alone does neither, and is for a reply that reaches Emacs
+from elsewhere."
+  (let ((refusal (agent-reply text buffer)))
+    (unless refusal
+      (agent-session-event buffer 'user-submit))
+    refusal))
 
 (defun agent--set-draft-aside (buffer)
   "Set aside the text left unsent in session BUFFER's input box, if any.

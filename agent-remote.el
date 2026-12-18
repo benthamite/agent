@@ -56,7 +56,6 @@
 (defvar eat-terminal)
 (defvar agent-log-redact-enabled)
 (declare-function agent-log-redact-text "agent-log-redact" (text))
-(declare-function eat-term-send-string "eat" (terminal string))
 (declare-function eat-term-size "eat" (terminal))
 
 ;;;; User options
@@ -211,15 +210,6 @@ that numbers from an earlier Emacs are not mistaken for this one's.")
   "Functions answering requests that wait for a notification.
 Each is called once, with no arguments, when a notification arrives,
 when its request's wait runs out, or when the server stops.")
-
-(defconst agent-remote--keys
-  '(("enter" . "\r") ("esc" . "\e") ("tab" . "\t") ("shift-tab" . "\e[Z")
-    ("up" . "\e[A") ("down" . "\e[B") ("left" . "\e[D") ("right" . "\e[C")
-    ("ctrl-c" . "\C-c") ("backspace" . "\d")
-    ("0" . "0") ("1" . "1") ("2" . "2") ("3" . "3") ("4" . "4") ("5" . "5")
-    ("6" . "6") ("7" . "7") ("8" . "8") ("9" . "9")
-    ("y" . "y") ("n" . "n"))
-  "Alist mapping key names the phone may send to terminal input.")
 
 ;;;; Server lifecycle
 
@@ -746,22 +736,23 @@ costs one file status check while nothing is new."
          (after (agent-remote--offset-param request "after"))
          (backend (agent-backend (agent--detect-backend buffer)))
          (output (agent-remote--buffer-tail buffer))
-         (terminal (agent-remote--terminal-p buffer)))
+         (terminal (agent-session-terminal-p buffer)))
     (append (agent-remote--session-summary buffer)
             (list :output (substring-no-properties output)
                   :terminal (if terminal t :false)
                   :columns (and terminal
                                 (with-current-buffer buffer
                                   (car (eat-term-size eat-terminal)))))
-            (agent-remote--output-screen backend output)
+            (agent-remote--output-screen buffer output)
             (and after (agent-remote--output-history backend buffer after)))))
 
-(defun agent-remote--output-screen (backend output)
+(defun agent-remote--output-screen (buffer output)
   "Return a plist with `:screen', the state of screen text OUTPUT, or nil.
-BACKEND is the session's backend struct, or nil.  Without it the page
-shows the whole screen, so a failure here is safe to swallow."
-  (when-let* ((function (and backend (agent-backend-screen-state backend)))
-              (state (ignore-errors (funcall function output))))
+OUTPUT is the screen of session BUFFER, which
+`agent-session-screen-state' reads.  Without the state the page shows
+the whole screen, so a failure here is safe to swallow."
+  (when-let* ((state (ignore-errors
+                       (agent-session-screen-state buffer output))))
     (list :screen (list :status (plist-get state :status)
                         :mode (plist-get state :mode)
                         :running (if (plist-get state :running) t :false)
@@ -907,35 +898,14 @@ session.  The system's temporary-file cleanup removes the file."
         ((string-prefix-p "\x89PNG\r\n\x1a\n" bytes) ".png")))
 
 (defun agent-remote--key (request)
-  "Send the key named in REQUEST's JSON body to the session it names."
-  (let* ((args (agent-remote--json-body request))
-         (buffer (agent-remote--session-buffer (alist-get 'id args)))
-         (key (alist-get 'key args)))
-    (unless (assoc key agent-remote--keys)
-      (user-error "Unknown key: %s" key))
-    (agent-remote--send-key buffer key)
+  "Send the key named in REQUEST's JSON body to the session it names.
+The key is one of those `agent-session-keys' names, which
+`agent-session-send-key' sends."
+  (let ((args (agent-remote--json-body request)))
+    (agent-session-send-key
+     (agent-remote--session-buffer (alist-get 'id args))
+     (alist-get 'key args))
     (list :ok t)))
-
-(defun agent-remote--send-key (buffer key)
-  "Send the key named KEY to the terminal of session BUFFER.
-An escape goes through the backend's `:interrupt' function when it has
-one, so the session notices when the escape interrupts a running turn,
-and so it reaches a session that has no terminal."
-  (let* ((backend (agent-backend (agent--detect-backend buffer)))
-         (interrupt (and (equal key "esc") backend
-                         (agent-backend-interrupt backend))))
-    (if interrupt
-        (funcall interrupt buffer)
-      (unless (agent-remote--terminal-p buffer)
-        (user-error "Session has no terminal to send keys to"))
-      (with-current-buffer buffer
-        (eat-term-send-string eat-terminal
-                              (cdr (assoc key agent-remote--keys)))))))
-
-(defun agent-remote--terminal-p (buffer)
-  "Return non-nil when session BUFFER has a terminal that takes keys."
-  (with-current-buffer buffer
-    (and (local-variable-p 'eat-terminal) eat-terminal t)))
 
 (defun agent-remote--accounts (request)
   "Return the accounts the session named by REQUEST can restart under.

@@ -825,7 +825,7 @@ reply that was lost.  The same text goes once the lock has expired."
     (let (sent)
       (cl-letf (((symbol-function 'eat-term-send-string)
                  (lambda (terminal string) (setq sent (list terminal string)))))
-        (agent-remote--send-key buffer "down")
+        (agent-session-send-key buffer "down")
         (should (equal sent '(fake-terminal "\e[B")))))))
 
 (ert-deftest agent-remote-test-escape-goes-through-backend-interrupt ()
@@ -837,7 +837,7 @@ reply that was lost.  The same text goes once the lock has expired."
       (cl-letf (((symbol-function 'agent-backend) (lambda (_) backend))
                 ((symbol-function 'eat-term-send-string)
                  (lambda (&rest _) (error "Should not send raw escape"))))
-        (agent-remote--send-key buffer "esc")
+        (agent-session-send-key buffer "esc")
         (should (eq called-with buffer))))))
 
 (ert-deftest agent-remote-test-escape-without-interrupt-is-raw ()
@@ -849,13 +849,13 @@ reply that was lost.  The same text goes once the lock has expired."
                  (lambda (_) (agent-backend--create)))
                 ((symbol-function 'eat-term-send-string)
                  (lambda (terminal string) (setq sent (list terminal string)))))
-        (agent-remote--send-key buffer "esc")
+        (agent-session-send-key buffer "esc")
         (should (equal sent '(fake-terminal "\e")))))))
 
 (ert-deftest agent-remote-test-keys-need-a-terminal ()
   "A key other than escape to a session without a terminal is refused."
   (agent-remote-test--with-session buffer
-    (should-error (agent-remote--send-key buffer "down") :type 'user-error)))
+    (should-error (agent-session-send-key buffer "down") :type 'user-error)))
 
 (ert-deftest agent-remote-test-output-says-whether-session-takes-keys ()
   "The output endpoint says whether the session has a terminal."
@@ -876,7 +876,7 @@ reply that was lost.  The same text goes once the lock has expired."
 (ert-deftest agent-remote-test-every-digit-is-a-key ()
   "A dialog's option or a notice's can have any digit."
   (dolist (digit (number-sequence 0 9))
-    (should (equal (cdr (assoc (number-to-string digit) agent-remote--keys))
+    (should (equal (cdr (assoc (number-to-string digit) agent-session-keys))
                    (number-to-string digit)))))
 
 (ert-deftest agent-remote-test-unknown-key-rejected ()

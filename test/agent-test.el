@@ -7814,6 +7814,140 @@ held back.  The session's own reasons come first."
             (should (equal sent (list (concat "process " file)))))
         (delete-file file)))))
 
+(ert-deftest agent-test-reply-as-user-counts-as-a-typed-prompt ()
+  "A reply sent from Emacs is followed by the event of a typed prompt."
+  (agent-test--with-delivery-session (list :box t)
+    (let* ((events nil)
+           (agent-session-event-functions
+            (list (lambda (buffer event)
+                    (push (list event (eq buffer buf) (car sent)) events)))))
+      (should-not (agent-reply-as-user "go on" buf))
+      (should (equal sent '("go on")))
+      (should (member '(user-submit t "go on") events)))))
+
+(ert-deftest agent-test-reply-as-user-refused-is-no-prompt ()
+  "A reply that is not sent gives its reason and emits no event."
+  (dolist (case '(((:box nil :dialog t) "a dialog is open")
+                  ((:box nil) "the input box is not showing")))
+    (agent-test--with-delivery-session (car case)
+      (let* ((events nil)
+             (agent-session-event-functions
+              (list (lambda (_buffer event) (push event events)))))
+        (should (equal (agent-reply-as-user "go on" buf) (cadr case)))
+        (should-not sent)
+        (should-not events))))
+  (agent-test--with-delivery-session (list :box t)
+    (let* ((events nil)
+           (agent-session-event-functions
+            (list (lambda (_buffer event) (push event events)))))
+      (agent-test-helper-with-anger-lock 30
+        (should (string-search "anger lock" (agent-reply-as-user "go on" buf))))
+      (should-not sent)
+      (should-not events))))
+
+(ert-deftest agent-test-reply-as-user-cancels-an-armed-exit ()
+  "A reply sent from Emacs cancels the exit chain, as a typed prompt does.
+`agent-reply', by which a program passes a reply on, leaves it armed."
+  (agent-test--with-delivery-session (list :box t)
+    (cl-letf (((symbol-function 'agent--before-exit-cancel-watchdog) #'ignore)
+              ((symbol-function 'agent--before-exit-cleanup-receipt) #'ignore))
+      (setq-local agent--before-exit (list :state 'waiting-for-idle))
+      (should-not (agent-reply "from the phone" buf))
+      (should agent--before-exit)
+      (setq-local agent--session-state 'awaiting-input)
+      (agent-test-helper-with-messages messages
+        (should-not (agent-reply-as-user "from Emacs" buf))
+        (should (string-search "before-exit chain cancelled" messages)))
+      (should-not agent--before-exit))))
+
+;;;; Keys, screen and start time of a session
+
+(ert-deftest agent-test-send-key-sends-the-terminal-sequence ()
+  "A named key reaches the session's terminal as the input it stands for."
+  (agent-test--with-session-buffer "*one:~/repo/:default*"
+    (setq-local eat-terminal 'fake-terminal)
+    (let (sent)
+      (cl-letf (((symbol-function 'eat-term-send-string)
+                 (lambda (terminal string) (push (list terminal string) sent))))
+        (agent-session-send-key buf "down")
+        (agent-session-send-key buf "2")
+        (agent-session-send-key buf "esc")
+        (should (equal (reverse sent)
+                       '((fake-terminal "\e[B") (fake-terminal "2")
+                         (fake-terminal "\e"))))
+        (should-error (agent-session-send-key buf "f1") :type 'user-error)
+        (should (= (length sent) 3))))))
+
+(ert-deftest agent-test-send-key-escape-interrupts-through-the-backend ()
+  "An escape goes to the backend's interrupt function, terminal or not."
+  (agent-test--with-session-buffer "*one:~/repo/:default*"
+    (let (interrupted)
+      (setf (agent-backend-interrupt (agent-backend 'one))
+            (lambda (buffer) (setq interrupted buffer)))
+      (cl-letf (((symbol-function 'eat-term-send-string)
+                 (lambda (&rest _) (ert-fail "sent a raw escape"))))
+        (agent-session-send-key buf "esc")
+        (should (eq interrupted buf))))))
+
+(ert-deftest agent-test-send-key-needs-a-terminal ()
+  "A key other than escape is refused for a session with no terminal."
+  (agent-test--with-session-buffer "*one:~/repo/:default*"
+    (should-not (agent-session-terminal-p buf))
+    (should-error (agent-session-send-key buf "1") :type 'user-error)
+    (setq-local eat-terminal 'fake-terminal)
+    (should (agent-session-terminal-p buf))))
+
+(ert-deftest agent-test-screen-state-is-what-the-backend-reads ()
+  "The screen's state is what the backend reads from its text, if it reads."
+  (agent-test--with-session-buffer "*one:~/repo/:default*"
+    (insert "line one\nline two\n\n\n")
+    (should-not (agent-session-screen-state buf))
+    (setf (agent-backend-screen-state (agent-backend 'one))
+          (lambda (text) (list :card text)))
+    (should (equal (agent-session-screen-state buf)
+                   '(:card "line one\nline two")))
+    (should (equal (agent-session-screen-state buf "given")
+                   '(:card "given"))))
+  (let ((agent-backends nil))
+    (with-temp-buffer
+      (should-not (agent-session-screen-state (current-buffer))))))
+
+(ert-deftest agent-test-start-time-is-set-once ()
+  "A buffer's first identity dates it, and a later one does not."
+  (agent-test--with-session-buffer "*one:~/repo/:default*"
+    (cl-letf (((symbol-function 'agent--install-session-teardown) #'ignore)
+              ((symbol-function 'agent--schedule-session-registry-save)
+               #'ignore))
+      (should-not agent--session-started-at)
+      (let ((before (float-time)))
+        (agent--set-session buf (agent-session-create :backend 'one))
+        (should (<= before agent--session-started-at (float-time))))
+      (let ((first agent--session-started-at))
+        (setq-local agent--session-started-at (- first 100))
+        (agent--set-session buf (agent-session-create :backend 'one))
+        (should (= agent--session-started-at (- first 100)))))))
+
+(ert-deftest agent-test-start-time-is-not-invented-for-a-known-session ()
+  "A session that had its identity before start times existed gets none."
+  (agent-test--with-session-buffer "*one:~/repo/:default*"
+    (cl-letf (((symbol-function 'agent--install-session-teardown) #'ignore)
+              ((symbol-function 'agent--schedule-session-registry-save)
+               #'ignore))
+      (setq-local agent--session (agent-session-create :backend 'one))
+      (agent--set-session buf (agent-session-create :backend 'one))
+      (should-not agent--session-started-at))))
+
+(ert-deftest agent-test-start-time-is-inherited ()
+  "The session that replaces another keeps the time the first started."
+  (should (memq 'agent--session-started-at agent-session-inherited-variables))
+  (agent-test--with-session-buffer "*one:~/repo/:default*"
+    (setq-local agent--session-started-at 1234.5)
+    (let ((inheritance (agent--session-inheritance buf)))
+      (with-temp-buffer
+        (setq-local agent--session-started-at 9999.0)
+        (agent--inherit-session-variables (current-buffer) inheritance)
+        (should (= agent--session-started-at 1234.5))))))
+
 (ert-deftest agent-test-only-known-senders-call-agent-submit ()
   "No function of the package submits a prompt past the anger lock by mistake.
 `agent-submit' sends whatever the lock says, so only the functions that
