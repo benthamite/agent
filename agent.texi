@@ -630,7 +630,7 @@ A session proposes a decision when it needs you. @code{agent-auto-decision-instr
 A session decision's answer goes to that session@comma{} and a program's @samp{session} and @samp{send} effects to the session the task records@comma{} or a new one. It is resumed if it is not running@comma{} or started as @code{agent-delegate-tasks} starts one: in either case unattended and snoozed@comma{} after @code{agent-auto-eligible-functions} have been asked with @code{agent-auto-by-hand} non-nil@comma{} so a task that may not run unattended cannot be started this way either@comma{} and only after you approved what it is given (@ref{Unattended task commands, , Unattended task commands}). Starting or resuming it changes no window and leaves point where it was in the task's buffer@comma{} even when that buffer is shown in another window@comma{} and the task's tags are written on its heading wherever point is in the task. The answer is given as a program's prompt@comma{} never as yours@comma{} so the session stays unattended@comma{} and closes through the handover when its turn ends. The message names each question@comma{} what you chose and its instruction@comma{} and for a send the conversation and the exact text you approved@comma{} with the instruction to send it once and nothing else; every other instruction the session has@comma{} as never to send a message to a person@comma{} holds for everything else.
 
 @findex agent-auto-session-task-title
-@code{agent-auto-session-task-title} returns the title of the task a session buffer works on@comma{} or nil when the session is linked to no task@comma{} when its task is gone@comma{} or when the task's file is not open in Emacs. It opens no file@comma{} so a list of sessions can call it each time it is drawn@comma{} as the dashboard does for its column of tasks (@ref{Session dashboard, , Session dashboard}).
+@code{agent-auto-session-task-title} returns the title of the task a session buffer works on@comma{} or nil when the session is linked to no task@comma{} when its task is gone@comma{} or when the task's file is not open in Emacs. It opens no file@comma{} so a list of sessions can call it each time it is drawn@comma{} as the dashboard does for its preview (@ref{Session dashboard, , Session dashboard}).
 
 @findex agent-auto-task-report
 @code{agent-auto-task-report} tells a program that shows a task what the task waits on@comma{} in short plain text it can put above the task. Called with point on the task's heading@comma{} in the task's buffer or an indirect buffer of it@comma{} it returns what the task's session last reported@comma{} its @samp{AGENT_RESULT}@comma{} on a line @samp{Session reported: RESULT}@comma{} and the questions of an open decision on the task@comma{} on a line @samp{Decision awaiting you: QUESTION}@comma{} or under @samp{Decisions awaiting you:} one to a line@comma{} each after @samp{- =@comma{} when there are several. It returns nil when the task has neither@comma{} and changes nothing. A program that asks for such text through a hook is given it by adding the function to that hook in your configuration@comma{} as in =(add-hook 'some-task-report-functions #'agent-auto-task-report)}.
@@ -1336,7 +1336,7 @@ The command @code{agent-dashboard}@comma{} bound to @samp{d} in @code{agent-menu
 
 Each session has a line:
 
-@multitable {aaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+@multitable {aaaaaaa} {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
 @headitem Column
 @tab What it shows
 @item State
@@ -1349,13 +1349,11 @@ Each session has a line:
 @tab The name of the project the session runs in: the last part of its directory
 @item Session
 @tab The name the session has within its project@comma{} @samp{default} for one started without a name
-@item Task
-@tab The title of the Org task the session works on (@ref{Unattended sessions on tagged tasks, , Unattended sessions on tagged tasks}); the column is there only while some session has one
 @item Status
 @tab What the session waits for@comma{} or is doing@comma{} in one line
 @end multitable
 
-Each column is as wide as the widest text it holds@comma{} or as its heading@comma{} and no wider@comma{} so that the status@comma{} which is last@comma{} has the rest of the line. The column the list is sorted by is two characters wider@comma{} for the mark that says so. A project's name is cut at 24 characters@comma{} a session's at 50 and a task's at 30. The account a session runs under has no column: the preview gives it.
+Each column is as wide as the widest text it holds@comma{} or as its heading@comma{} and no wider@comma{} so that the status@comma{} which is last@comma{} has the rest of the line. The column the list is sorted by is two characters wider@comma{} for the mark that says so. A project's name is cut at 24 characters and a session's at 50. The account a session runs under and the Org task it works on (@ref{Unattended sessions on tagged tasks, , Unattended sessions on tagged tasks}) have no column: the preview gives them.
 
 @findex agent-dashboard-toggle-snoozed-view
 Snoozed sessions are left out of the list@comma{} as @code{agent-hide-snoozed-sessions} leaves them out of the switcher (@ref{Shared commands, , Shared commands}); with that option nil the dashboard starts with them in. @samp{Z} (@code{agent-dashboard-toggle-snoozed-view}) shows them@comma{} and leaves them out again. Shown@comma{} they are in italics and dimmed@comma{} in the face @code{agent-snoozed}@comma{} and come last. While they are left out the mode line says how many there are@comma{} and a session that is snoozed@comma{} from here or elsewhere@comma{} leaves the list at once. A session that is being exited is snoozed first@comma{} so it leaves the list too.

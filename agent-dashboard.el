@@ -150,7 +150,6 @@ changed state last first, and `started' the one that was started last.")
      :optional t :width agent-dashboard--icon-columns)
     ("Project" agent-dashboard--project-cell :sort t :most 24)
     ("Session" agent-dashboard--session-cell :sort t :most 50)
-    ("Task" agent-dashboard--task-cell :optional t :sort t :most 30)
     ("Status" agent-dashboard--status-cell))
   "The columns of the list, in their order.
 Each is a list of the column's name, the function that returns its text
@@ -684,7 +683,6 @@ the preview is brought up to date."
   (let* ((rows (or rows (agent-dashboard--read-rows)))
          (lines (mapcar #'agent-dashboard--line (agent-dashboard--sorted rows)))
          (columns (agent-dashboard--columns-shown lines)))
-    (agent-dashboard--drop-lost-sort-key columns)
     (setq agent-dashboard--drawn-rows rows
           agent-dashboard--signature (agent-dashboard--signature rows)
           agent-dashboard--hidden (agent-dashboard--count-hidden)
@@ -821,24 +819,9 @@ shows it and leave what follows it out of line."
   "Return the name the session of ROW has within its project."
   (plist-get row :instance))
 
-(defun agent-dashboard--task-cell (row)
-  "Return the title of the task the session of ROW works on, or \"\"."
-  (or (plist-get row :task) ""))
-
 (defun agent-dashboard--status-cell (row)
   "Return the line saying what the session of ROW waits for or does."
   (plist-get row :status))
-
-(defun agent-dashboard--drop-lost-sort-key (columns)
-  "Stop sorting by a column that is not among COLUMNS, those the list has now.
-COLUMNS are positions in `agent-dashboard--columns'.  The column of
-tasks comes and goes with the sessions that work on one."
-  (when (and tabulated-list-sort-key
-             (not (seq-some (lambda (index)
-                              (equal (car (nth index agent-dashboard--columns))
-                                     (car tabulated-list-sort-key)))
-                            columns)))
-    (setq tabulated-list-sort-key nil)))
 
 (defun agent-dashboard--fit-sorted-column ()
   "Draw the list again when a command has just sorted it by another column.

@@ -529,7 +529,7 @@ buffers the test made are killed."
                              cells)
                      '(("State" . "waiting") ("For" . "2m") ("" . "")
                        ("Project" . "widgets") ("Session" . "alpha")
-                       ("Task" . "") ("Status" . ""))))
+                       ("Status" . ""))))
       (should (eq (get-text-property 0 'face (alist-get "State" cells
                                                          nil nil #'equal))
                   'agent-waiting)))
@@ -632,27 +632,20 @@ buffers the test made are killed."
           (should (memq 'agent-snoozed faces))
           (should (memq 'shadow faces)))))))
 
-(ert-deftest agent-dashboard-test-task-column-is-there-when-a-session-has-one ()
-  "The column of tasks shows only while some session works on a task."
+(ert-deftest agent-dashboard-test-task-is-in-the-preview-and-not-in-a-column ()
+  "The task a session works on takes no room of the list; the preview gives it."
   (agent-dashboard-test--with-sessions
-    (let ((plain (agent-dashboard-test--session "alpha" :state 'waiting))
-          (tasked (agent-dashboard-test--session "beta" :state 'waiting)))
-      (agent-dashboard-test--open)
-      (should-not (seq-some (lambda (column) (equal (car column) "Task"))
-                            tabulated-list-format))
+    (let ((session (agent-dashboard-test--session "alpha" :state 'waiting)))
       (cl-letf (((symbol-function 'agent-auto-session-task-title)
-                 (lambda (buffer) (and (eq buffer tasked) "Fix the build"))))
-        (agent-dashboard--draw)
+                 (lambda (_buffer) "Fix the build")))
+        (agent-dashboard-test--open)
         (should (equal (mapcar #'car (append tabulated-list-format nil))
-                       '("State" "For" "Project" "Session" "Task" "Status")))
-        (should (equal (aref (cadr (assq tasked tabulated-list-entries)) 4)
-                       "Fix the build"))
-        (should (equal (aref (cadr (assq plain tabulated-list-entries)) 4) ""))
-        (setq tabulated-list-sort-key '("Task" . nil)))
-      (agent-dashboard--draw)
-      (should-not tabulated-list-sort-key)
-      (should (equal (mapcar #'car (append tabulated-list-format nil))
-                     '("State" "For" "Project" "Session" "Status"))))))
+                       '("State" "For" "Project" "Session" "Status")))
+        (should-not (string-search "Fix the build" (buffer-string)))
+        (should (string-search
+                 "- Task: Fix the build"
+                 (agent-dashboard--preview-heading
+                  (agent-dashboard--row-of session))))))))
 
 ;;;; Order
 
