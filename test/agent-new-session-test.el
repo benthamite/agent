@@ -611,21 +611,60 @@ buffer name then records as \"default\"."
 (ert-deftest agent-new-session-test-first-prompt-is-kept-until-the-turn ()
   "The prompt is kept with its context until an event shows it was taken."
   (agent-new-session-test--with-backends
-    (dolist (event '(submit user-submit activity stop blocked))
+    (dolist (event '(submit user-submit activity stop idle-prompt blocked))
       (with-temp-buffer
         (switch-to-buffer (current-buffer))
         (let ((session (agent-new-session-test--start-with "go")))
           (should (equal (buffer-local-value 'agent--first-prompt session)
                          '(:backend one :directory "~/repo/project/"
                                     :selection nil :text "go")))
-          (agent-session-event session 'idle-prompt)
-          (should (buffer-local-value 'agent--first-prompt session))
           (agent-session-event session event)
           (should-not (buffer-local-value 'agent--first-prompt session))
           (agent-test-helper-with-messages messages
             (kill-buffer session)
             (should-not (string-search "first turn" messages)))
           (should-not (agent-new-session-test--compose-buffers)))))))
+
+(ert-deftest agent-new-session-test-first-turn-reported-as-codex-does ()
+  "The prompt counts as taken at the end of a turn whose start came too early.
+Codex submits a first prompt while it starts the session, so its
+`submit' comes before the prompt is kept and before the session's screen
+is looked at, and it reports the end of the turn as `idle-prompt'."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let* ((start (symbol-function 'agent-new-session-test--start))
+             (session
+              (cl-letf (((symbol-function 'agent-new-session-test--start)
+                         (lambda (session &rest options)
+                           (let ((buffer (apply start session options)))
+                             (agent-session-event buffer 'submit)
+                             buffer))))
+                (agent-new-session-test--start-with "go"))))
+        (should (buffer-local-value 'agent--first-prompt session))
+        (should (timerp (buffer-local-value 'agent--start-dialog-timer
+                                            session)))
+        (agent-session-event session 'idle-prompt)
+        (should-not (buffer-local-value 'agent--first-prompt session))
+        (should-not (buffer-local-value 'agent--start-dialog-timer session))
+        (agent-test-helper-with-messages messages
+          (kill-buffer session)
+          (should-not (string-search "first turn" messages)))
+        (should-not (agent-new-session-test--compose-buffers))))))
+
+(ert-deftest agent-new-session-test-exit-request-keeps-the-first-prompt ()
+  "A session asked to exit before its first turn still gives its prompt back."
+  (agent-new-session-test--with-backends
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((session (agent-new-session-test--start-with "go")))
+        (agent-session-event session 'exit-request)
+        (should (buffer-local-value 'agent--first-prompt session))
+        (agent-test-helper-with-messages messages
+          (kill-buffer session)
+          (should (string-search "ended before its first turn" messages)))
+        (with-current-buffer (get-buffer agent--new-session-buffer-name)
+          (should (equal (buffer-string) "go")))))))
 
 (ert-deftest agent-new-session-test-untaken-prompt-returns-to-a-buffer ()
   "A session killed before its first turn leaves its prompt in a buffer."

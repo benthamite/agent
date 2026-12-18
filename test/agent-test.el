@@ -8189,8 +8189,9 @@ longer looked at once it has been said."
       (should-not (memq timer timer-list)))))
 
 (ert-deftest agent-test-start-dialog-look-stops-at-the-first-turn ()
-  "Stop looking at a session's screen once its first turn begins."
-  (dolist (event '(submit user-submit activity))
+  "Stop looking at a session's screen once its first turn began or ended.
+The end counts too: Codex reports the first turn only by its end."
+  (dolist (event '(submit user-submit activity stop idle-prompt blocked))
     (agent-test--with-dialog-session dialog buffer "Do the thing"
       (let ((timer (buffer-local-value 'agent--start-dialog-timer buffer)))
         (should (memq timer timer-list))

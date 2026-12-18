@@ -548,8 +548,9 @@ at.  A dialog a session opens before its first turn, as Claude Code's
 question whether to trust a directory it has not seen, comes with no
 event: the brief waits behind it and nothing reports the wait.  So the
 screen is looked at every `agent-start-dialog-interval' seconds until
-the first turn begins, which `agent-session-event' reports, or the
-buffer is killed; see `agent--check-start-dialog'.  Return BUFFER."
+an event shows that the first turn began or ended, see
+`agent--first-turn-events', or the buffer is killed; see
+`agent--check-start-dialog'.  Return BUFFER."
   (when (and brief (bufferp buffer) (buffer-live-p buffer))
     (agent--stop-start-dialog-watch buffer)
     (with-current-buffer buffer
@@ -3317,6 +3318,18 @@ the *Messages* buffer only, since the notification already shows it."
 
 ;;;; Session state machine
 
+(defconst agent--first-turn-events
+  '(submit user-submit activity stop idle-prompt blocked)
+  "The session events that show a turn of a session began or ended.
+The first of them ends what waits for the first turn of a session
+started with a prompt: the look at its screen for a dialog, see
+`agent--watch-start-dialog', and the keeping of that prompt, see
+`agent--first-prompt'.  The end of a turn counts as much as its
+beginning, since the beginning may be reported too early to be seen:
+Codex submits a first prompt while it starts the session, before the
+session's caller can wait for the event, and reports the end of the turn
+as `idle-prompt'.")
+
 (defun agent-session-event (buffer event)
   "Apply session EVENT to BUFFER's state machine.
 EVENT is one of the symbols `stop', `idle-prompt', `blocked',
@@ -3335,12 +3348,12 @@ calls to it and never set session state directly.  Every event first
 runs `agent-session-event-functions'.  A `submit'
 event delivered while BUFFER is already busy is ignored, because
 backend submission hooks can fire multiple times per submission
-and on submissions that start no turn.  A `submit', `user-submit' or
-`activity' event begins a turn, so the screen of a session started with
-a first prompt is no longer looked at for a dialog holding it back; see
-`agent--watch-start-dialog'.  Any of those events, a `stop' or a
-`blocked' shows that the session has taken its first prompt, which is no
-longer kept for it; see `agent--first-prompt'.
+and on submissions that start no turn.  Any of
+`agent--first-turn-events' shows that a turn of the session began or
+ended, so the screen of a session started with a first prompt is no
+longer looked at for a dialog holding it back, see
+`agent--watch-start-dialog', and that prompt is no longer kept for it,
+see `agent--first-prompt'.
 
 A `submit' or `user-submit' marks the agent's published status as
 stale, since a prompt sent from Emacs may give the agent new work; it
@@ -3351,9 +3364,8 @@ leaves it current: a turn started by a background notification usually
 continues the work the status already describes."
   (when (buffer-live-p buffer)
     (run-hook-with-args 'agent-session-event-functions buffer event)
-    (when (memq event '(submit user-submit activity))
-      (agent--stop-start-dialog-watch buffer))
-    (when (memq event '(submit user-submit activity stop blocked))
+    (when (memq event agent--first-turn-events)
+      (agent--stop-start-dialog-watch buffer)
       (agent--forget-first-prompt buffer))
     (pcase event
       ((or 'stop 'idle-prompt 'blocked)
