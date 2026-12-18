@@ -496,7 +496,7 @@ class RemotePageTest(unittest.TestCase):
             $('list').append(el);
             const box = (c) => el.querySelector(c).getBoundingClientRect();
             const bars = [...el.querySelectorAll('.effort i')].map((b) => ({
-              lit: b.classList.contains('lit'), width: b.getBoundingClientRect().width,
+              lit: b.classList.contains('lit'), left: b.getBoundingClientRect().left, width: b.getBoundingClientRect().width,
               top: b.getBoundingClientRect().top }));
             return { effort, bars, label: el.querySelector('.effort').getAttribute('aria-label'),
                      between: box('.icon').right < box('.effort').left &&
@@ -512,6 +512,7 @@ class RemotePageTest(unittest.TestCase):
         for lower, upper in zip(bars, bars[1:]):
             self.assertGreater(upper["width"], lower["width"])
             self.assertLess(upper["top"], lower["top"])
+            self.assertEqual(upper["left"], lower["left"])
         self.assertTrue(all(s["between"] for s in stacks))
         self.assertEqual(len({s["project"] for s in stacks}), 1)
 

@@ -71,10 +71,11 @@
     font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; }
   .card .icon { flex: none; width: 18px; height: 18px; }
-  /* The effort: a stack of bars, each wider than the one below it, lit from
-     the bottom up.  It keeps its width when the effort is not known. */
-  .card .effort { flex: none; width: 14px; display: flex; gap: 1px;
-    flex-direction: column-reverse; align-items: center; }
+  /* The effort: a stack of bars lit from the bottom up.  They share their left
+     edge and sweep out to the right, like a rev counter.  The stack keeps its
+     width when the effort is not known. */
+  .card .effort { flex: none; width: 16px; display: flex; gap: 1px;
+    flex-direction: column-reverse; align-items: flex-start; }
   .card .effort i { height: 2px; border-radius: 1px; background: #3d4754; }
   .card .effort i.lit { background: var(--text); }
   .card .icon svg { width: 100%; height: 100%; display: block; }
@@ -734,6 +735,7 @@ function nameInProject(s) {
 // and "ultra" are levels of some Codex models.
 const EFFORT_BARS = { none: 0, minimal: 0, low: 1, medium: 2, high: 3, xhigh: 4,
                       max: 5, ultra: 5 };
+const EFFORT_WIDTHS = [3, 4.5, 7, 10.5, 16]; // In pixels, from the bottom up.
 
 function effortBars(effort) {
   const el = document.createElement("span");
@@ -741,12 +743,12 @@ function effortBars(effort) {
   if (!Object.hasOwn(EFFORT_BARS, effort || "")) return el;
   el.setAttribute("role", "img");
   el.setAttribute("aria-label", "Effort: " + effort);
-  for (let i = 0; i < 5; i++) {
+  EFFORT_WIDTHS.forEach((width, i) => {
     const bar = document.createElement("i");
-    bar.style.width = 4 + 2.5 * i + "px";
+    bar.style.width = width + "px";
     bar.classList.toggle("lit", i < EFFORT_BARS[effort]);
     el.append(bar);
-  }
+  });
   return el;
 }
 
