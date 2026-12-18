@@ -77,7 +77,18 @@
   .card .effort { flex: none; width: 16px; display: flex; gap: 1px;
     flex-direction: column-reverse; align-items: flex-start; }
   .card .effort i { height: 2px; border-radius: 1px; background: #3d4754; }
-  .card .effort i.lit { background: var(--text); }
+  /* The colors run from cool to hot, clear of the green, amber and red that
+     tell the state. */
+  .card .effort i.lit:nth-child(1) { background: #4c8dff; }
+  .card .effort i.lit:nth-child(2) { background: #7f7bff; }
+  .card .effort i.lit:nth-child(3) { background: #b06bf5; }
+  .card .effort i.lit:nth-child(4) { background: #e05fd0; }
+  .card .effort i.lit:nth-child(5) { background: #ff5f9e; }
+  /* Fast mode: a bolt, lit while it is on.  Its place stays when the mode is
+     not known. */
+  .card .fast { flex: none; width: 10px; height: 14px; color: #3d4754; }
+  .card .fast.on { color: #ffd43b; }
+  .card .fast svg { width: 100%; height: 100%; display: block; }
   .card .icon svg { width: 100%; height: 100%; display: block; }
   .badge { font-size: 12px; font-weight: 700; text-transform: uppercase;
     letter-spacing: .04em; padding: 4px 8px; border-radius: 8px;
@@ -752,6 +763,20 @@ function effortBars(effort) {
   return el;
 }
 
+const BOLT = '<svg viewBox="0 0 10 14" fill="currentColor">' +
+             '<path d="M6.5 0 0.5 8h3.7L3.2 14 9.5 5.6H5.6z"/></svg>';
+
+// FAST is true, false, or null when the mode is not known.
+function fastMark(fast) {
+  const el = document.createElement("span");
+  el.className = "fast" + (fast ? " on" : "");
+  if (typeof fast !== "boolean") return el;
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", "Fast mode " + (fast ? "on" : "off"));
+  el.innerHTML = BOLT;
+  return el;
+}
+
 function card(s) {
   const button = document.createElement("button");
   button.className = "card " + s.state + (s.snoozed ? " snoozed" : "");
@@ -779,7 +804,7 @@ function card(s) {
   const time = document.createElement("span");
   time.className = "age";
   time.textContent = age(s.changed);
-  details.append(effortBars(s.effort), meta, account, time);
+  details.append(effortBars(s.effort), fastMark(s.fast), meta, account, time);
   main.append(name, details);
   button.append(main);
   button.addEventListener("click", () => openSession(s));

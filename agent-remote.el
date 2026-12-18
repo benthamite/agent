@@ -53,6 +53,8 @@
 
 ;;;; Forward declarations
 
+(defvar agent-claude--status-data)
+(defvar codex--app-server-service-tier)
 (defvar eat-terminal)
 (defvar agent-log-redact-enabled)
 (declare-function agent-log-redact-text "agent-log-redact" (text))
@@ -720,12 +722,16 @@ reply then, empty."
           :backend (symbol-name (or (agent--detect-backend buffer) 'unknown))
           :account (agent--session-account-name buffer)
           :effort (or (agent-remote--effort buffer) "")
+          :fast (agent-remote--fast-mode buffer)
           :state (symbol-name (agent-session-display-state buffer))
           :changed (and changed (truncate changed))
           :snoozed (if (agent-session-snoozed-p buffer) t :false))))
 
 (declare-function agent-claude--current-effort "agent-claude")
 (declare-function agent-codex-status-effort "agent-codex")
+(declare-function agent-codex--config-file "agent-codex")
+(declare-function agent-codex--session-account "agent-codex")
+(declare-function agent-codex--toml-get "agent-codex")
 
 (defun agent-remote--effort (buffer)
   "Return the name of session BUFFER's reasoning effort level, or nil.
@@ -734,6 +740,25 @@ It is nil when the level is not known yet."
     (pcase (agent--detect-backend buffer)
       ('claude-code (agent-claude--current-effort))
       ('codex (agent-codex-status-effort)))))
+
+(defun agent-remote--fast-mode (buffer)
+  "Return t when session BUFFER is in fast mode and `:false' when it is not.
+Return nil when that is not known yet."
+  (with-current-buffer buffer
+    (pcase (agent--detect-backend buffer)
+      ('claude-code (plist-get agent-claude--status-data :fast_mode))
+      ('codex (if (equal (agent-remote--codex-service-tier) "fast")
+                  t
+                :false)))))
+
+(defun agent-remote--codex-service-tier ()
+  "Return the current Codex session's service tier, or nil.
+It is the one chosen in the session, where Emacs knows it, or else the
+one its account's configuration sets."
+  (or (bound-and-true-p codex--app-server-service-tier)
+      (agent-codex--toml-get
+       (agent-codex--config-file (agent-codex--session-account))
+       "service_tier")))
 
 (defun agent-remote--output (request)
   "Return the session summary and recent output named by REQUEST.

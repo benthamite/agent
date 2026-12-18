@@ -516,6 +516,27 @@ class RemotePageTest(unittest.TestCase):
         self.assertTrue(all(s["between"] for s in stacks))
         self.assertEqual(len({s["project"] for s in stacks}), 1)
 
+    def test_cards_color_the_effort_and_mark_fast_mode(self):
+        cards = self.page.evaluate("""() => {
+          show('list-view');
+          return [true, false, null].map((fast) => {
+            const el = card({ ...listSessions[0], project: "p", effort: "max", fast });
+            $('list').append(el);
+            const mark = el.querySelector('.fast'), box = mark.getBoundingClientRect();
+            return { label: mark.getAttribute('aria-label'), drawn: !!mark.querySelector('svg'),
+                     color: getComputedStyle(mark).color, width: box.width,
+                     between: el.querySelector('.effort').getBoundingClientRect().right < box.left &&
+                              box.right < el.querySelector('.meta').getBoundingClientRect().left,
+                     bars: [...el.querySelectorAll('.effort i')].map(
+                       (b) => getComputedStyle(b).backgroundColor) }; }); }""")
+        on, off, unknown = cards
+        self.assertEqual([c["label"] for c in cards], ["Fast mode on", "Fast mode off", None])
+        self.assertEqual([c["drawn"] for c in cards], [True, True, False])
+        self.assertNotEqual(on["color"], off["color"])
+        self.assertEqual(len(set(on["bars"])), 5)
+        self.assertEqual(len({c["width"] for c in cards}), 1)
+        self.assertTrue(all(c["between"] for c in cards))
+
     def test_names_have_the_whole_first_row(self):
         rows = self.page.evaluate("""() => {
           const box = (el) => el.getBoundingClientRect();
