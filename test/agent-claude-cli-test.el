@@ -251,6 +251,19 @@ CONTENT is written as UTF-8."
                     (agent-claude-cli-transcript-history file 100000))
                    '(("user" "<div> typed by a person"))))))
 
+(ert-deftest agent-claude-cli-test-history-hides-other-sessions ()
+  "A message from another session is not a prompt, labeled or not."
+  (let ((text "Another Claude session sent a message:\nstop"))
+    (agent-claude-cli-test--with-transcript
+        (file (concat
+               (agent-claude-cli-test--user text)
+               (agent-claude-cli-test--user text :isMeta t
+                                            :origin '(:kind "peer"))
+               (agent-claude-cli-test--user text :origin '(:kind "human"))))
+      (should (equal (agent-claude-cli-test--texts
+                      (agent-claude-cli-transcript-history file 100000))
+                     `(("user" ,text)))))))
+
 (ert-deftest agent-claude-cli-test-history-shows-slash-command-as-typed ()
   "A slash command appears as typed, without the tags recording it."
   (agent-claude-cli-test--with-transcript
@@ -282,6 +295,60 @@ CONTENT is written as UTF-8."
       (should (equal (agent-claude-cli-test--texts
                       (agent-claude-cli-transcript-history file 100000))
                      '(("user" "typed") ("user" "typed too")))))))
+
+(defun agent-claude-cli-test--first-prompt (content &optional fork-uuid)
+  "Return the first prompt, and its time, of a transcript holding CONTENT.
+FORK-UUID, when non-nil, is the message the session was forked from."
+  (agent-claude-cli-test--with-transcript (file content)
+    (let ((header (agent-claude-cli-read-session-prompt
+                   (list :session-id "s" :forked-from (and fork-uuid "p")
+                         :fork-uuid fork-uuid :file-path file))))
+      (should (equal (plist-get header :session-id) "s"))
+      (should (equal (plist-get header :forked-from) (and fork-uuid "p")))
+      (list (plist-get header :first-prompt) (plist-get header :timestamp)))))
+
+(ert-deftest agent-claude-cli-test-first-prompt-is-one-a-person-submitted ()
+  "Inserted text is passed over, and a slash command is given as typed."
+  (should (equal (agent-claude-cli-test--first-prompt
+                  (concat
+                   (agent-claude-cli-test--user "caveat" :isMeta t)
+                   (agent-claude-cli-test--user "<task-notification>x")
+                   (agent-claude-cli-test--user
+                    (concat "<command-name>/fix</command-name>\n"
+                            "<command-args>the\nbug</command-args>")
+                    :timestamp "T")
+                   (agent-claude-cli-test--user "later")))
+                 '("/fix the bug" "T")))
+  (should (equal (agent-claude-cli-test--first-prompt
+                  (agent-claude-cli-test--user (make-string 100 ?x)))
+                 (list (concat (make-string 59 ?x) "…") nil)))
+  (should (equal (agent-claude-cli-test--first-prompt
+                  (agent-claude-cli-test--user "caveat" :isMeta t))
+                 '("(no prompt)" nil))))
+
+(ert-deftest agent-claude-cli-test-first-prompt-of-a-fork-follows-the-fork ()
+  "A fork shows its own first prompt, not its parent's or inserted text."
+  (let ((parent (concat (agent-claude-cli-test--user "parent" :uuid "u1")
+                        (agent-claude-cli-test--user "fork here" :uuid "u2")))
+        (inserted (agent-claude-cli-test--user "reminder" :uuid "u3"
+                                               :isMeta t)))
+    (should (equal (agent-claude-cli-test--first-prompt
+                    (concat parent inserted
+                            (agent-claude-cli-test--user "mine" :uuid "u4"))
+                    "u2")
+                   '("mine" nil)))
+    (should (equal (agent-claude-cli-test--first-prompt
+                    (concat parent inserted) "u2")
+                   '("(branch)" nil)))
+    (should (equal (agent-claude-cli-test--first-prompt parent "missing")
+                   '("(branch)" nil)))))
+
+(ert-deftest agent-claude-cli-test-first-prompt-of-a-missing-transcript ()
+  "A transcript that cannot be read is reported as such."
+  (should (equal (plist-get (agent-claude-cli-read-session-prompt
+                             '(:session-id "s" :file-path "/no/such/file"))
+                            :first-prompt)
+                 "(error reading session)")))
 
 (ert-deftest agent-claude-cli-test-history-merges-tool-runs ()
   "A run of tool calls becomes one line of counted names."
@@ -392,7 +459,8 @@ CONTENT is written as UTF-8."
       (should (equal seen '("old" "new"))))))
 
 (ert-deftest agent-claude-cli-test-history-reads-only-its-window ()
-  "However long the transcript, only the requested bytes are read."
+  "However long the transcript, it reads what was asked and one byte more.
+That byte tells whether the stretch starts on a record."
   (let ((reads nil)
         (original (symbol-function 'insert-file-contents-literally)))
     (agent-claude-cli-test--with-transcript
@@ -406,7 +474,7 @@ CONTENT is written as UTF-8."
           (should (> (plist-get history :before) 0))
           (should (plist-get history :messages))
           (should (= (length reads) 1))
-          (should (= (- (cdar reads) (caar reads)) 1000))
+          (should (= (- (cdar reads) (caar reads)) 1001))
           (should (= (cdar reads) (plist-get history :size))))))))
 
 (ert-deftest agent-claude-cli-test-history-reads-what-follows ()

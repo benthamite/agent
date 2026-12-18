@@ -5,7 +5,7 @@
 ;; Author: Pablo Stafforini
 ;; URL: https://github.com/benthamite/agent
 ;; Version: 0.1
-;; Package-Requires: ((emacs "30.0"))
+;; Package-Requires: ((emacs "30.0") (agent-transcript "0.1.0"))
 
 ;; This file is NOT part of GNU Emacs.
 
@@ -29,6 +29,8 @@
 
 ;;; Code:
 
+(require 'agent-transcript)
+(require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
 
@@ -79,88 +81,48 @@ boundary cannot split a character."
 
 ;;;; JSONL transcripts
 
+(defun agent-util-transcript-history (backend file bytes &optional before after)
+  "Return the conversation in at most BYTES bytes of BACKEND's transcript FILE.
+BEFORE, AFTER and the plist returned are as in `agent-util-jsonl-history'."
+  (agent-util-jsonl-history file bytes before after
+                            (lambda (entry)
+                              (agent-util-entry-messages backend entry))))
+
 (defun agent-util-jsonl-history (file bytes before after entry-messages)
   "Return the conversation in at most BYTES bytes of JSONL transcript FILE.
-The stretch read ends at byte offset BEFORE, or at the end of FILE, and
-starts no earlier than offset AFTER.  FILE is never read whole, however
-long.  Only complete lines count, so a line cut by either end of the
-stretch, or still being written, is left out, and one longer than BYTES
-is never shown.
+BEFORE and AFTER bound the stretch read as in `agent-transcript-read',
+which never reads FILE whole, however long it is.  ENTRY-MESSAGES is
+called with each record and returns the messages it holds, each a plist
+of `:role' (\"user\", \"assistant\" or \"tool\"), `:text' and `:time'.
 
-Return a plist.  `:messages' lists the conversation oldest first, each a
-plist of `:role' (\"user\", \"assistant\" or \"tool\"), `:text' and
-`:time'.  `:before' is the offset to pass as BEFORE for the preceding
-stretch, 0 once the start of FILE is reached.  `:after' is the offset to
-pass as AFTER for what follows.  `:size' is FILE's size in bytes, and
-`:modified' the time it last changed, as from `float-time'.  `:gap' is
-non-nil when more than BYTES bytes followed AFTER, so the lines between
-AFTER and this stretch were not read.
+Return the plist of `agent-transcript-read', which documents `:before',
+`:after', `:size', `:modified' and `:gap', with `:messages' added: the
+conversation oldest first, each run of tool messages merged into one."
+  (let ((read (agent-transcript-read file entry-messages :bytes bytes
+                                     :before before :after after)))
+    (append (list :messages (agent-util--merge-tool-messages
+                             (plist-get read :items)))
+            read)))
 
-ENTRY-MESSAGES is called with each line parsed as a plist, JSON null
-and false as nil, and returns the messages that line records.  A line
-that does not parse, or on which ENTRY-MESSAGES signals, is skipped.
-Each run of consecutive tool messages is merged into one."
-  (let* ((truename (file-truename file))
-         (attributes (file-attributes truename))
-         (size (file-attribute-size attributes))
-         (end (min (or before size) size))
-         (floor (min (or after 0) end))
-         (start (max floor (- end bytes))))
-    (with-temp-buffer
-      (set-buffer-multibyte nil)
-      (insert-file-contents-literally truename nil start end)
-      (let* ((last (agent-util--last-line-end))
-             (first (agent-util--first-line-start last (> start floor))))
-        (list :messages (agent-util--merge-tool-messages
-                         (agent-util--parse-jsonl-text
-                          (decode-coding-string
-                           (buffer-substring-no-properties first last)
-                           'utf-8-unix t)
-                          entry-messages))
-              :before (if (= first last) start (+ start first -1))
-              :after (+ start last -1)
-              :size size
-              :modified (float-time
-                         (file-attribute-modification-time attributes))
-              :gap (and after (> start floor)))))))
+(defun agent-util-entry-messages (backend entry)
+  "Return the messages that transcript record ENTRY of BACKEND holds.
+Those are what a person submitted, what the model wrote and the names of
+the tools it called.  Text the CLI inserted, messages from other sessions
+and a subagent's own conversation are left out."
+  (cl-loop for part in (agent-transcript-parts backend entry)
+           for message = (and (not (plist-get part :sidechain))
+                              (agent-util--part-message part))
+           when message collect message))
 
-(defun agent-util--last-line-end ()
-  "Return the position just past the last newline, or `point-min' if none."
-  (goto-char (point-max))
-  (if (search-backward "\n" nil t)
-      (1+ (point))
-    (point-min)))
-
-(defun agent-util--first-line-start (last cut)
-  "Return the position where the first complete line before LAST starts.
-CUT non-nil means the buffer may open in the middle of a line, which is
-skipped.  Return LAST when no complete line remains."
-  (goto-char (point-min))
-  (cond ((not cut) (point-min))
-        ((and (search-forward "\n" last t) (< (point) last)) (point))
-        (t last)))
-
-(defun agent-util--parse-jsonl-text (text entry-messages)
-  "Return the messages recorded in the JSONL lines of TEXT, oldest first.
-ENTRY-MESSAGES returns the messages of one parsed line.  A line that
-does not parse, which includes invalid UTF-8, or that has a shape
-ENTRY-MESSAGES does not expect, is skipped."
-  (with-temp-buffer
-    (insert text)
-    (goto-char (point-min))
-    (let (messages)
-      (while (not (eobp))
-        (let ((start (point)))
-          (dolist (message (condition-case nil
-                               (funcall entry-messages
-                                         (json-parse-buffer :object-type 'plist
-                                                            :null-object nil
-                                                            :false-object nil))
-                             (error nil)))
-            (push message messages))
-          (goto-char start)
-          (forward-line 1)))
-      (nreverse messages))))
+(defun agent-util--part-message (part)
+  "Return the message for PART of a transcript record, or nil for none."
+  (when-let* ((shown (pcase (plist-get part :kind)
+                       ((or 'prompt 'command) '("user" :text))
+                       ('reply '("assistant" :text))
+                       ('tool-call '("tool" :name)))))
+    (list :role (car shown)
+          :text (plist-get part (cadr shown))
+          :time (plist-get part :time))))
 
 (defun agent-util--merge-tool-messages (messages)
   "Return MESSAGES with each run of tool calls merged into one line."

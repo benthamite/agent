@@ -29,7 +29,7 @@ With straight.el:
   :straight (:host github :repo "benthamite/agent"))
 ```
 
-Dependencies: Emacs 30 or later, `transient`, and `consult` for the core package. The Claude backend expects `claude-code`; the Codex backend expects `codex`. Optional integrations use `yasnippet`, `doom-modeline`, `gptel`, `agent-log`, and `monet` when available.
+Dependencies: Emacs 30 or later, `transient`, `consult`, and [`agent-transcript`](https://github.com/benthamite/agent-transcript) for the core package. The Claude backend expects `claude-code`; the Codex backend expects `codex`. Optional integrations use `yasnippet`, `doom-modeline`, `gptel`, `agent-log`, and `monet` when available.
 
 ## Quick Start
 

@@ -37,6 +37,7 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'agent-transcript)
 (require 'agent-util)
 
 ;;;; Warn-once machinery
@@ -227,68 +228,43 @@ scan to build the branch tree."
 
 (defun agent-claude-cli-read-session-prompt (header)
   "Enrich HEADER plist with :first-prompt and :timestamp.
-Reads the full JSONL file referenced by HEADER's :file-path."
-  (let ((file (plist-get header :file-path))
-        (fork-uuid (plist-get header :fork-uuid))
-        (session-id (plist-get header :session-id))
-        (forked-from (plist-get header :forked-from)))
-    (condition-case nil
-        (with-temp-buffer
-          (let ((coding-system-for-read 'utf-8))
-            (insert-file-contents file))
-          (goto-char (point-min))
-          (if fork-uuid
-              (agent-claude-cli--branch-prompt
-               session-id forked-from fork-uuid)
-            (agent-claude-cli--root-prompt session-id)))
-      (error (list :session-id session-id
-                   :forked-from forked-from
-                   :first-prompt "(error reading session)"
-                   :timestamp nil)))))
+Read the transcript that HEADER's :file-path names up to the prompt."
+  (let* ((fork-uuid (plist-get header :fork-uuid))
+         (found (condition-case nil
+                    (agent-claude-cli--first-prompt
+                     (plist-get header :file-path) fork-uuid)
+                  (error '(:first-prompt "(error reading session)")))))
+    (list :session-id (plist-get header :session-id)
+          :forked-from (plist-get header :forked-from)
+          :first-prompt (or (plist-get found :first-prompt)
+                            (if fork-uuid "(branch)" "(no prompt)"))
+          :timestamp (plist-get found :timestamp))))
 
-(defun agent-claude-cli--user-message-prompt-p (json)
-  "Return non-nil if JSON is a user message with text content."
-  (and (equal (plist-get json :type) "user")
-       (let* ((msg (plist-get json :message))
-              (content (when msg (plist-get msg :content))))
-         (and (stringp content)
-              (not (string-empty-p (string-trim content)))))))
+(defun agent-claude-cli--first-prompt (file fork-uuid)
+  "Return the first prompt in transcript FILE, or nil if it has none.
+A fork opens with a copy of its parent's conversation, so when FORK-UUID
+is non-nil, only what follows the message of that id counts.  The prompt
+is a plist of `:first-prompt', cut short for display, and `:timestamp'."
+  (let ((started (null fork-uuid))
+        found)
+    (agent-transcript-map-lines
+     file
+     (lambda (line &rest _)
+       (when-let* ((entry (agent-transcript-parse-line line)))
+         (if (not started)
+             (setq started (equal (plist-get entry :uuid) fork-uuid))
+           (when-let* ((prompt (agent-transcript-prompt 'claude-code entry)))
+             (setq found (list :first-prompt
+                               (agent-claude-cli--truncate-prompt prompt)
+                               :timestamp (plist-get entry :timestamp)))))))
+     :continue-p (lambda () (null found)))
+    found))
 
-(defun agent-claude-cli--root-prompt (session-id)
-  "Find the first user prompt in the current buffer for SESSION-ID."
-  (goto-char (point-min))
-  (let ((result nil))
-    (while (and (not result) (not (eobp)))
-      (let ((json (agent-claude-cli--parse-jsonl-line)))
-        (when (and json (agent-claude-cli--user-message-prompt-p json))
-          (setq result (agent-claude-cli--meta-from-json
-                        session-id nil json))))
-      (forward-line 1))
-    (or result
-        (list :session-id session-id :forked-from nil
-              :first-prompt "(no prompt)" :timestamp nil))))
-
-(defun agent-claude-cli--branch-prompt (session-id forked-from fork-uuid)
-  "Find the first new user prompt after FORK-UUID in the current buffer.
-SESSION-ID and FORKED-FROM are passed through to the result."
-  (goto-char (point-min))
-  (let ((found-fork nil)
-        (result nil))
-    (while (and (not result) (not (eobp)))
-      (let ((json (agent-claude-cli--parse-jsonl-line)))
-        (when json
-          (if (not found-fork)
-              (when (string= (plist-get json :uuid) fork-uuid)
-                (setq found-fork t))
-            (when (agent-claude-cli--user-message-prompt-p json)
-              (setq result (agent-claude-cli--meta-from-json
-                            session-id forked-from json))))))
-      (forward-line 1))
-    (or result
-        (list :session-id session-id
-              :forked-from forked-from
-              :first-prompt "(branch)"
-              :timestamp nil))))
+(defun agent-claude-cli--truncate-prompt (prompt)
+  "Return PROMPT as one short line."
+  (truncate-string-to-width
+   (replace-regexp-in-string "[\n\r\t]+" " " (string-trim prompt))
+   60 nil nil "…"))
 
 (defun agent-claude-cli--parse-jsonl-line ()
   "Parse the current line as JSON, returning a plist or nil."
@@ -298,23 +274,6 @@ SESSION-ID and FORKED-FROM are passed through to the result."
       (condition-case nil
           (json-parse-string line :object-type 'plist)
         (error nil)))))
-
-(defun agent-claude-cli--meta-from-json (session-id forked-from json)
-  "Build metadata plist from SESSION-ID, FORKED-FROM id, and message JSON."
-  (let* ((msg (plist-get json :message))
-         (content (when msg (plist-get msg :content))))
-    (list :session-id session-id
-          :forked-from forked-from
-          :first-prompt (agent-claude-cli--truncate-prompt content)
-          :timestamp (plist-get json :timestamp))))
-
-(defun agent-claude-cli--truncate-prompt (content)
-  "Truncate CONTENT to a short display string."
-  (if (stringp content)
-      (truncate-string-to-width
-       (replace-regexp-in-string "[\n\r\t]+" " " (string-trim content))
-       60 nil nil "…")
-    "(no prompt)"))
 
 (defun agent-claude-cli-scan-session-headers (project-dir)
   "Scan JSONL files in PROJECT-DIR and return session headers.
@@ -430,107 +389,11 @@ the one whose transcript changed last."
        (car (sort origins #'file-newer-than-file-p))))))
 
 ;;;; Transcript history
-;; CLI convention: a transcript is JSONL, and most of its bytes are not
-;; conversation.  What a person said is a `user' line whose
-;; `message.content' is a string or an array of blocks; what the model
-;; said is an `assistant' line with one block per line.  A prompt typed
-;; while the model works is a `queued_command' attachment.  `isMeta',
-;; `isCompactSummary' and `isSidechain' mark text the CLI injected or a
-;; subagent's own conversation.  User text the CLI injected also opens
-;; with one of the tags in `agent-claude-cli--injected-text-regexp'.
-;; Last verified against the transcripts of Claude Code on 2026-11-04.
-
-(defconst agent-claude-cli--injected-text-regexp
-  "\\`[ \t\n]*<\\(?:local-command-[a-z]+\\|task-notification\\|teammate-message\\|system-reminder\\|bash-[a-z]+\\|user-prompt-submit-hook\\)[ >]"
-  "Regexp matching user text that the CLI wrote rather than the user.")
 
 (defun agent-claude-cli-transcript-history (file bytes &optional before after)
   "Return the conversation in at most BYTES bytes of transcript FILE.
-BEFORE and AFTER, and the plist returned, are as in
-`agent-util-jsonl-history', which reads the lines; this function says
-what each Claude transcript line means."
-  (agent-util-jsonl-history file bytes before after
-                            #'agent-claude-cli--entry-messages))
-
-(defun agent-claude-cli--entry-messages (entry)
-  "Return the messages transcript line ENTRY records, as a list of plists."
-  (let* ((type (plist-get entry :type))
-         (message (plist-get entry :message))
-         (time (plist-get entry :timestamp)))
-    (unless (or (plist-get entry :isSidechain)
-                (plist-get entry :isMeta)
-                (plist-get entry :isCompactSummary)
-                (not (listp message)))
-      (mapcar (lambda (part)
-                (list :role (car part) :text (cdr part) :time time))
-              (pcase type
-                ("user" (agent-claude-cli--user-parts
-                         (plist-get message :content)))
-                ("assistant" (agent-claude-cli--assistant-parts
-                              (plist-get message :content)))
-                ("attachment" (agent-claude-cli--queued-prompt-parts
-                               (plist-get entry :attachment))))))))
-
-(defun agent-claude-cli--queued-prompt-parts (attachment)
-  "Return (ROLE . TEXT) pairs for a prompt the user typed mid-turn.
-Such a prompt is recorded only as an ATTACHMENT of type `queued_command',
-which also carries background task notifications and messages from other
-sessions, the latter marked `isMeta'."
-  (when (and (equal (plist-get attachment :type) "queued_command")
-             (equal (plist-get attachment :commandMode) "prompt")
-             (not (plist-get attachment :isMeta)))
-    (agent-claude-cli--user-parts (plist-get attachment :prompt))))
-
-(defun agent-claude-cli--user-parts (content)
-  "Return (ROLE . TEXT) pairs for what the user wrote in message CONTENT."
-  (delq nil
-        (mapcar (lambda (block)
-                  (pcase (and (not (stringp block)) (plist-get block :type))
-                    ('nil (agent-claude-cli--user-text-part block))
-                    ("text" (agent-claude-cli--user-text-part
-                             (plist-get block :text)))
-                    ("image" (cons "user" "[image]"))))
-                (if (stringp content) (list content) content))))
-
-(defun agent-claude-cli--user-text-part (text)
-  "Return a (ROLE . TEXT) pair for user TEXT, or nil if the CLI wrote it.
-A slash command is recorded wrapped in tags, and is shown as typed."
-  (when (and (stringp text)
-             (not (string-blank-p text))
-             (not (string-match-p agent-claude-cli--injected-text-regexp text)))
-    (cons "user" (or (agent-claude-cli--slash-command text) text))))
-
-(defun agent-claude-cli--slash-command (text)
-  "Return the slash command recorded in user TEXT as typed, or nil."
-  (when-let* ((name (agent-claude-cli--tag-content text "command-name")))
-    (string-trim (concat name " " (agent-claude-cli--tag-content
-                                   text "command-args")))))
-
-(defun agent-claude-cli--tag-content (text tag)
-  "Return what the first element named TAG holds in TEXT, or nil."
-  (when-let* ((open (concat "<" tag ">"))
-              (start (string-search open text))
-              (beg (+ start (length open)))
-              (end (string-search (concat "</" tag ">") text beg)))
-    (substring text beg end)))
-
-(defun agent-claude-cli--assistant-parts (content)
-  "Return (ROLE . TEXT) pairs for the text and tool calls in message CONTENT.
-Thinking is left out, and a tool call is reduced to the tool's name."
-  (delq nil
-        (mapcar (lambda (block)
-                  (pcase (and (not (stringp block)) (plist-get block :type))
-                    ('nil (agent-claude-cli--assistant-text-part block))
-                    ("text" (agent-claude-cli--assistant-text-part
-                             (plist-get block :text)))
-                    ("tool_use" (cons "tool" (plist-get block :name)))))
-                (if (stringp content) (list content) content))))
-
-(defun agent-claude-cli--assistant-text-part (text)
-  "Return a (ROLE . TEXT) pair for assistant TEXT, or nil if it is blank."
-  (when (and (stringp text) (not (string-blank-p text)))
-    (cons "assistant" text)))
-
+BEFORE, AFTER and the plist returned are as in `agent-util-jsonl-history'."
+  (agent-util-transcript-history 'claude-code file bytes before after))
 
 ;;;; Screen panel
 ;; CLI convention: the bottom of the screen shows what a transcript

@@ -2433,21 +2433,33 @@ session that never restarts would otherwise keep every one of them."
 
 (ert-deftest agent-codex-test-user-images-show-as-placeholders ()
   "An image the user attached shows as [image]."
-  (should (equal (agent-codex--entry-messages
+  (should (equal (agent-util-entry-messages
+                  'codex
                   '(:type "response_item" :timestamp "t"
                     :payload (:type "message" :role "user"
-                              :content [(:type "input_image" :image_url "x")
-                                        (:type "input_text" :text "see")])))
+                              :content ((:type "input_image" :image_url "x")
+                                        (:type "input_text" :text "see")))))
                  '((:role "user" :text "[image]" :time "t")
                    (:role "user" :text "see" :time "t")))))
 
-(ert-deftest agent-codex-test-injected-text-is-checked-by-its-ends ()
-  "Injected context is recognized whatever its length, and typed text is not."
-  (should (agent-codex--injected-text-p
-           (concat "<skill>\n" (make-string 500000 ?x) "\n</skill>\n")))
-  (should (agent-codex--injected-text-p "# AGENTS.md instructions for /x"))
-  (should-not (agent-codex--injected-text-p "<b>bold</b> and more"))
-  (should-not (agent-codex--injected-text-p "<skill> mentioned")))
+(ert-deftest agent-codex-test-history-shows-web-searches-and-any-tag ()
+  "A web search is a tool call, and a prompt wrapped in a tag is a prompt."
+  (cl-flet ((messages (payload)
+              (mapcar (lambda (message)
+                        (list (plist-get message :role)
+                              (plist-get message :text)))
+                      (agent-util-entry-messages
+                       'codex (list :type "response_item" :payload payload))))
+            (user (text)
+              (list :type "message" :role "user"
+                    :content (list (list :type "input_text" :text text)))))
+    (should (equal (messages '(:type "web_search_call" :action (:query "q")))
+                   '(("tool" "WebSearch"))))
+    (should (equal (messages (user "<draft>\nmine\n</draft>"))
+                   '(("user" "<draft>\nmine\n</draft>"))))
+    (should-not (messages (user "<skill>\nx\n</skill>")))
+    (should-not (messages '(:type "agent_message" :author "/root"
+                            :content ((:type "input_text" :text "task")))))))
 
 (ert-deftest agent-codex-test-interrupt-sends-escape-action ()
   "The backend's interrupt sends Codex's escape action in the session."

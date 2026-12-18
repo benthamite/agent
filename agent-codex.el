@@ -31,6 +31,7 @@
 (require 'codex)
 (eval-and-compile (require 'agent))
 (require 'agent-account)
+(require 'agent-transcript)
 (require 'agent-usage)
 (require 'agent-util)
 (require 'cl-lib)
@@ -1415,12 +1416,6 @@ the Emacs side to match Claude Code's behavior."
 
 ;;;;; Session headers
 
-(defconst agent-codex--injected-prompt-prefixes
-  '("# AGENTS.md" "<environment_context>" "<user_instructions>")
-  "Prefixes of the messages Codex injects before the user's first prompt.
-These arrive as user-role messages in the transcript but are not
-anything the user typed.")
-
 (defconst agent-codex--uuid-regexp
   "[0-9a-f]\\{8\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{4\\}-\
 [0-9a-f]\\{12\\}"
@@ -1608,18 +1603,6 @@ stopped it can have other children older than anything the climb saw."
 
 ;;;;; Conversation history
 
-;; CLI convention: a rollout holds one JSON object per line.  What was
-;; said is in lines of type `response_item': a `message' payload with
-;; role `user' or `assistant' and a `content' vector of `input_text',
-;; `input_image' or `output_text' parts, and a `function_call',
-;; `custom_tool_call' or `local_shell_call' payload for each tool call.
-;; Codex also records as user messages text it wrote itself: the
-;; project's AGENTS.md, under a heading starting "# AGENTS.md", and
-;; context wrapped whole in one element such as <environment_context>
-;; or <skill>.  Developer messages, reasoning and tool output are
-;; never the conversation.
-;; Last verified against Codex 0.167.0 on 2026-11-08.
-
 (defun agent-codex--session-history (buffer bytes &optional before after)
   "Return past conversation of Codex session BUFFER, or nil if it has none.
 BYTES, BEFORE and AFTER are as in `agent-util-jsonl-history', and the
@@ -1628,63 +1611,7 @@ tell when the session moved to another rollout."
   (when-let* ((id (agent-codex--session-identity buffer))
               (file (codex--find-session-transcript id)))
     (append (list :session id)
-            (agent-util-jsonl-history file bytes before after
-                                      #'agent-codex--entry-messages))))
-
-(defun agent-codex--entry-messages (entry)
-  "Return the messages rollout line ENTRY records, as a list of plists."
-  (let ((payload (plist-get entry :payload))
-        (time (plist-get entry :timestamp)))
-    (when (and (equal (plist-get entry :type) "response_item")
-               (listp payload))
-      (mapcar (lambda (part)
-                (list :role (car part) :text (cdr part) :time time))
-              (pcase (plist-get payload :type)
-                ("message"
-                 (pcase (plist-get payload :role)
-                   ("user" (agent-codex--user-parts
-                            (plist-get payload :content)))
-                   ("assistant" (agent-codex--assistant-parts
-                                 (plist-get payload :content)))))
-                ((or "function_call" "custom_tool_call")
-                 (list (cons "tool" (plist-get payload :name))))
-                ("local_shell_call" (list (cons "tool" "shell"))))))))
-
-(defun agent-codex--user-parts (content)
-  "Return (ROLE . TEXT) pairs for what the user wrote in message CONTENT."
-  (delq nil
-        (mapcar (lambda (part)
-                  (pcase (plist-get part :type)
-                    ("input_text"
-                     (let ((text (plist-get part :text)))
-                       (when (and (stringp text)
-                                  (not (string-blank-p text))
-                                  (not (agent-codex--injected-text-p text)))
-                         (cons "user" text))))
-                    ("input_image" (cons "user" "[image]"))))
-                content)))
-
-(defun agent-codex--assistant-parts (content)
-  "Return (ROLE . TEXT) pairs for the text in assistant message CONTENT."
-  (delq nil
-        (mapcar (lambda (part)
-                  (let ((text (plist-get part :text)))
-                    (when (and (equal (plist-get part :type) "output_text")
-                               (stringp text)
-                               (not (string-blank-p text)))
-                      (cons "assistant" text))))
-                content)))
-
-(defun agent-codex--injected-text-p (text)
-  "Return non-nil when user TEXT is something Codex wrote, not the user.
-That is the project's AGENTS.md, or text wrapped whole in one element.
-A whole message is checked by its two ends, never matched as one
-regexp, since injected context can run to hundreds of kilobytes."
-  (let ((trimmed (string-trim text)))
-    (or (string-prefix-p "# AGENTS.md" trimmed)
-        (and (string-match "\\`<\\([a-z_]+\\)[ >]" trimmed)
-             (string-suffix-p (concat "</" (match-string 1 trimmed) ">")
-                              trimmed)))))
+            (agent-util-transcript-history 'codex file bytes before after))))
 
 (defun agent-codex--interrupt (buffer)
   "Interrupt the running turn of Codex session BUFFER, as escape would.
@@ -1692,39 +1619,17 @@ An app-server session interrupts its turn; a terminal one gets escape."
   (with-current-buffer buffer
     (codex--send-tui-action :escape)))
 
-(defun agent-codex--user-prompt-from-line (line)
-  "Return the human prompt text in rollout LINE, or nil."
-  (condition-case nil
-      (let* ((json (json-parse-string line :object-type 'plist))
-             (payload (plist-get json :payload)))
-        (when (and (equal (plist-get payload :type) "message")
-                   (equal (plist-get payload :role) "user"))
-          (let* ((content (plist-get payload :content))
-                 (text (when (and (vectorp content) (> (length content) 0))
-                         (plist-get (aref content 0) :text))))
-            (when (and (stringp text)
-                       (not (string-empty-p (string-trim text)))
-                       (not (seq-some
-                             (lambda (prefix) (string-prefix-p prefix text))
-                             agent-codex--injected-prompt-prefixes)))
-              (string-trim text)))))
-    (error nil)))
-
 (defun agent-codex--first-user-prompt (file)
-  "Return the first human prompt in rollout FILE, or nil."
+  "Return the first prompt in rollout FILE, or nil."
   (when (and file (file-readable-p file))
-    (with-temp-buffer
-      (let ((coding-system-for-read 'utf-8))
-        (insert-file-contents file))
-      (goto-char (point-min))
-      (catch 'found
-        (while (not (eobp))
-          (when-let* ((text (agent-codex--user-prompt-from-line
-                             (buffer-substring-no-properties
-                              (point) (line-end-position)))))
-            (throw 'found text))
-          (forward-line 1))
-        nil))))
+    (let (prompt)
+      (agent-transcript-map-lines
+       file
+       (lambda (line &rest _)
+         (when-let* ((entry (agent-transcript-parse-line line)))
+           (setq prompt (agent-transcript-prompt 'codex entry))))
+       :continue-p (lambda () (null prompt)))
+      (and prompt (string-trim prompt)))))
 
 (defun agent-codex--session-prompt (header)
   "Return HEADER enriched with the session's first prompt.
