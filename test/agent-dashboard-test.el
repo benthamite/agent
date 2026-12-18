@@ -1567,7 +1567,7 @@ buffers the test made are killed."
     (let ((session (agent-dashboard-test--session
                     "alpha" :state 'waiting :backend 'two
                     :directory "~/repo/other/"))
-          (agent-new-session-backend 'one))
+          (agent-new-session-backend nil))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto session)
       (should (eq (key-binding (kbd "c")) 'agent-new-session))
@@ -1578,6 +1578,20 @@ buffers the test made are killed."
         (should (equal (plist-get agent--new-session-context :directory)
                        "~/repo/other/"))
         (should (eq (window-in-direction 'above) preview))))))
+
+(ert-deftest agent-dashboard-test-new-session-has-the-backend-the-user-set ()
+  "With a backend set, a new session written from a line has that backend."
+  (agent-dashboard-test--with-sessions
+    (let ((session (agent-dashboard-test--session
+                    "alpha" :state 'waiting :backend 'two
+                    :directory "~/repo/other/"))
+          (agent-new-session-backend 'one))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto session)
+      (agent-new-session)
+      (should (eq (plist-get agent--new-session-context :backend) 'one))
+      (should (equal (plist-get agent--new-session-context :directory)
+                     "~/repo/other/")))))
 
 (ert-deftest agent-dashboard-test-open-dashboard-is-set-up-on-reload ()
   "A dashboard open while the library is loaded again gets what it needs."

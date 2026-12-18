@@ -2730,15 +2730,12 @@ See `agent--new-session-context'.  No account is chosen.  A buffer says
 where itself with `agent--new-session-context-function'."
   (or (and agent--new-session-context-function
            (funcall agent--new-session-context-function))
-      (agent--new-session-context-for (agent--new-session-default-backend))))
-
-(defun agent--new-session-context-for (backend)
-  "Return where a session of BACKEND started from the current buffer would run.
-See `agent--new-session-context'.  No account is chosen."
-  (list :backend backend
-        :directory (or (agent--ambient-directory backend)
-                       (agent--session-source-directory default-directory))
-        :selection nil))
+      (let ((backend (agent--new-session-default-backend)))
+        (list :backend backend
+              :directory (or (agent--ambient-directory backend)
+                             (agent--session-source-directory
+                              default-directory))
+              :selection nil))))
 
 (defun agent--new-session-default-backend ()
   "Return the backend `agent-new-session' offers in the current buffer.

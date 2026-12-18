@@ -1400,7 +1400,7 @@ These keys act on the session at point:
 @tab Shows the snoozed sessions@comma{} or leaves them out again
 @item @samp{c}
 @tab @code{agent-new-session}
-@tab Writes the first prompt of a new session with the backend and directory of this one
+@tab Writes the first prompt of a new session in the directory of this one
 @item @samp{SPC}@comma{} @samp{DEL}
 @tab @code{agent-dashboard-scroll-preview}@comma{} @code{agent-dashboard-scroll-preview-back}
 @tab Scroll the preview@comma{} or open it when it is closed
@@ -1414,7 +1414,7 @@ These keys act on the session at point:
 
 A marked session has @samp{*} at the start of its line@comma{} and the mode line says how many are marked. While sessions are marked@comma{} @samp{r}@comma{} @samp{z}@comma{} @samp{x} and @samp{X} act on all of them and not on the session at point: one reply is written and sent to each@comma{} they are snoozed for the one duration you give (or@comma{} when all of them are snoozed already@comma{} unsnoozed)@comma{} and they are exited one after another. Nothing is asked before several sessions are exited either@comma{} so look at the marks first. The other keys still act on the session at point: a dialog is answered one session at a time@comma{} since each has to be read. A session loses its mark once one of those keys has dealt with it@comma{} and when it leaves the list.
 
-Since @samp{n} answers a dialog here@comma{} it does not move to the next line as it does in other lists. @samp{c} is the command that @samp{n} runs in @code{agent-menu} (@ref{Shared commands, , Shared commands}): called from the dashboard either way@comma{} it takes the backend and the directory of the session at point@comma{} whatever @code{agent-new-session-backend} says@comma{} instead of those of the current buffer@comma{} and its buffer opens below the preview.
+Since @samp{n} answers a dialog here@comma{} it does not move to the next line as it does in other lists. @samp{c} is the command that @samp{n} runs in @code{agent-menu} (@ref{Shared commands, , Shared commands}): called from the dashboard either way@comma{} it takes the directory of the session at point instead of that of the current buffer@comma{} and the backend of that session too when @code{agent-new-session-backend} names none@comma{} and its buffer opens below the preview.
 
 @findex agent-dashboard-scroll-preview
 @findex agent-dashboard-scroll-preview-back

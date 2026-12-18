@@ -1231,14 +1231,14 @@ These keys act on the session at point:
 | =m=, =u=     | ~agent-dashboard-mark~, ~agent-dashboard-unmark~ | Mark the session, or take its mark off, and go to the next line |
 | =U=          | ~agent-dashboard-unmark-all~ | Takes the mark off every session |
 | =Z=          | ~agent-dashboard-toggle-snoozed-view~ | Shows the snoozed sessions, or leaves them out again |
-| =c=          | ~agent-new-session~ | Writes the first prompt of a new session with the backend and directory of this one |
+| =c=          | ~agent-new-session~ | Writes the first prompt of a new session in the directory of this one |
 | =SPC=, =DEL= | ~agent-dashboard-scroll-preview~, ~agent-dashboard-scroll-preview-back~ | Scroll the preview, or open it when it is closed |
 | =g=          | ~agent-dashboard-refresh~ | Draws the list again |
 | =q=          | ~agent-dashboard-quit~ | Leaves the dashboard and closes its preview |
 
 A marked session has =*= at the start of its line, and the mode line says how many are marked. While sessions are marked, =r=, =z=, =x= and =X= act on all of them and not on the session at point: one reply is written and sent to each, they are snoozed for the one duration you give (or, when all of them are snoozed already, unsnoozed), and they are exited one after another. Nothing is asked before several sessions are exited either, so look at the marks first. The other keys still act on the session at point: a dialog is answered one session at a time, since each has to be read. A session loses its mark once one of those keys has dealt with it, and when it leaves the list.
 
-Since =n= answers a dialog here, it does not move to the next line as it does in other lists. =c= is the command that =n= runs in ~agent-menu~ ([[#h:shared-commands][Shared commands]]): called from the dashboard either way, it takes the backend and the directory of the session at point, whatever ~agent-new-session-backend~ says, instead of those of the current buffer, and its buffer opens below the preview.
+Since =n= answers a dialog here, it does not move to the next line as it does in other lists. =c= is the command that =n= runs in ~agent-menu~ ([[#h:shared-commands][Shared commands]]): called from the dashboard either way, it takes the directory of the session at point instead of that of the current buffer, and the backend of that session too when ~agent-new-session-backend~ names none, and its buffer opens below the preview.
 
 #+findex: agent-dashboard-scroll-preview
 #+findex: agent-dashboard-scroll-preview-back

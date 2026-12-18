@@ -310,7 +310,7 @@ on its line, where the next session comes.
   "Give the current buffer what a dashboard buffer needs besides its mode.
 That is its local settings, its hooks and its timer.  A compose buffer
 opened from it goes below the preview, and a new session written from it
-is like the one at point, whether `agent-new-session' is called by its
+runs where the one at point does, whether `agent-new-session' is called by its
 key here or from the menu.  This runs when the mode is turned on, and
 again in an open dashboard when this library is loaded again, as an
 update does: each setting is then made once more and the timer replaced.
@@ -1688,15 +1688,16 @@ The list shows it the next time it is drawn."
         (seq-difference agent-dashboard--marked sessions #'eq)))
 
 (defun agent-dashboard--new-session-context ()
-  "Return where a session like the one at point would run, or nil.
+  "Return where a session started from the line at point would run, or nil.
 For `agent--new-session-context-function', which makes `agent-new-session'
-in the dashboard write the first prompt of a session with the backend
-and the directory of the one at point, whatever
-`agent-new-session-backend' says.  Nil, on a line with no session,
-leaves both to that command."
+in the dashboard write the first prompt of the session that the command
+would start from the buffer of the session at point: one in that
+session's directory, with the backend `agent-new-session-backend' names
+or, when that is not set, the backend of that session.  Nil, on a line
+with no session, leaves both to that command."
   (when-let* ((session (agent-dashboard--session-at-point t)))
     (with-current-buffer session
-      (agent--new-session-context-for (agent--detect-backend)))))
+      (agent--new-session-default-context))))
 
 (defun agent-dashboard--compose-action ()
   "Return how a buffer to write in is shown from the dashboard, or nil.
