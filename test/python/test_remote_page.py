@@ -531,6 +531,20 @@ class RemotePageTest(unittest.TestCase):
         self.assertEqual(len(colors), 3)
         self.assertEqual(len(set(colors)), 3)
 
+    def test_each_project_has_its_own_color_on_every_card(self):
+        colors = self.page.evaluate("""() =>
+          ["forethought", "agent", "forethought", "tangodb", undefined].map((project, i) => {
+            const el = card({ id: "s" + i, name: "n" + i, project, backend: "b",
+                              account: "a", state: i % 2 ? "busy" : "waiting" });
+            document.body.append(el);
+            const style = getComputedStyle(el.querySelector('.meta'));
+            const muted = getComputedStyle(el.querySelector('.account')).color;
+            return [style.color, style.fontWeight, style.color !== muted]; })""")
+        self.assertEqual(colors[0], colors[2])
+        self.assertEqual(len({c[0] for c in colors[:4]}), 3)
+        for color in colors[:4]:
+            self.assertEqual(color[1:], ["600", True])
+
     def test_cards_put_project_left_and_account_and_time_right(self):
         cards = self.page.evaluate("""() => {
           const now = Date.now() / 1000;

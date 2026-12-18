@@ -61,7 +61,8 @@
      width on every card, so the accounts beside it end at one edge. */
   .card .details { display: flex; align-items: center; gap: 8px; margin-top: 4px;
     min-height: 18px; }
-  .card .meta { flex: 1; min-width: 0; font-size: 13px; color: var(--muted);
+  /* The project, in a color of its own, to be found at a glance. */
+  .card .meta { flex: 1; min-width: 0; font-size: 15px; font-weight: 600;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card .account { flex: 0 1 auto; max-width: 50%; font-size: 13px;
     color: var(--muted); overflow: hidden; text-overflow: ellipsis;
@@ -781,6 +782,14 @@ function card(s) {
   return button;
 }
 
+// The same color for a project on every card and visit.  It is pale, so as
+// not to pass for one of the colors that tell the state.
+function projectColor(project) {
+  let hue = 0;
+  for (const c of project) hue = (hue * 31 + c.codePointAt(0)) % 360;
+  return `hsl(${hue} 70% 72%)`;
+}
+
 // Draw session S as a card in EL: in the list, or above the open session.
 function fillCard(el, s) {
   el.className = "card " + (s.state || "unknown") + (s.snoozed ? " snoozed" : "");
@@ -802,6 +811,7 @@ function fillCard(el, s) {
   meta.className = "meta";
   meta.textContent = [icon ? "" : s.backend, s.project]
     .filter(Boolean).join(" · ");
+  meta.style.color = projectColor(s.project || "");
   const account = document.createElement("span");
   account.className = "account";
   account.textContent = s.account || "";
