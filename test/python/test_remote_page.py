@@ -542,7 +542,7 @@ class RemotePageTest(unittest.TestCase):
                           ["r:w", "r", "d", null]].map(
             ([name, project, account, ago], i) => ({ id: "s" + i, name, project, account,
               backend: i % 2 ? "codex" : "claude-code", state: ["waiting", "background-waiting", "busy", "unknown"][i % 4],
-              changed: ago && now - ago }));
+              changed: now, prompted: ago && now - ago }));
           return listSessions.map((s) => {
             const el = card(s);
             $('list').append(el);

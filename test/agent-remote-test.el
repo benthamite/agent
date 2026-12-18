@@ -401,6 +401,73 @@ RESPONSE is bound to a function returning the text received so far."
         (should (equal (alist-get 'changed session) 1000))
         (should (eq (alist-get 'snoozed session) :false))))))
 
+(defun agent-remote-test--jsonl-reader (file)
+  "Return a `:session-history' function that reads FILE.
+Each line of FILE has the role and the time of one message."
+  (lambda (_buffer bytes &optional before after)
+    (append (list :session "s")
+            (agent-util-jsonl-history
+             file bytes before after
+             (lambda (entry)
+               (list (list :role (plist-get entry :role) :text "text"
+                           :time (plist-get entry :time))))))))
+
+(defun agent-remote-test--add-message (file role time)
+  "Append a message of ROLE at TIME, an ISO 8601 string, to FILE."
+  (write-region (format "{\"role\":\"%s\",\"time\":\"%s\"}\n" role time)
+                nil file t 'silent))
+
+(ert-deftest agent-remote-test-prompted-at-follows-the-transcript ()
+  "The time is the last prompt's, whatever turns come after it."
+  (let ((file (make-temp-file "agent-remote-transcript")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent--session-history-reader)
+                   (lambda (_) (agent-remote-test--jsonl-reader file))))
+          (with-temp-buffer
+            (should-not (agent-remote--prompted-at (current-buffer)))
+            (agent-remote-test--add-message file "user" "1970-01-01T00:10:00.500Z")
+            (should (equal (agent-remote--prompted-at (current-buffer)) 600))
+            (agent-remote-test--add-message file "assistant" "1970-01-01T00:20:00Z")
+            (should (equal (agent-remote--prompted-at (current-buffer)) 600))
+            (agent-remote-test--add-message file "user" "1970-01-01T00:30:00Z")
+            (should (equal (agent-remote--prompted-at (current-buffer)) 1800))))
+      (delete-file file))))
+
+(ert-deftest agent-remote-test-prompted-at-looks-back-a-stretch-at-a-time ()
+  "A prompt behind much other text is found over several calls."
+  (let ((file (make-temp-file "agent-remote-transcript"))
+        (agent--reply-max-bytes 200)
+        (calls 1))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent--session-history-reader)
+                   (lambda (_) (agent-remote-test--jsonl-reader file))))
+          (agent-remote-test--add-message file "user" "1970-01-01T00:10:00Z")
+          (dotimes (_ 20)
+            (agent-remote-test--add-message file "assistant" "1970-01-01T00:20:00Z"))
+          (with-temp-buffer
+            (should-not (agent-remote--prompted-at (current-buffer)))
+            (while (and (< calls 20)
+                        (not (agent-remote--prompted-at (current-buffer))))
+              (cl-incf calls))
+            (should (< 1 calls 20))
+            (should (equal (agent-remote--prompted-at (current-buffer)) 600))
+            (agent-remote-test--add-message file "user" "1970-01-01T00:30:00Z")
+            (dotimes (_ 20)
+              (agent-remote-test--add-message file "assistant"
+                                              "1970-01-01T00:40:00Z"))
+            (dotimes (_ 20) (agent-remote--prompted-at (current-buffer)))
+            (should (equal (agent-remote--prompted-at (current-buffer)) 1800))))
+      (delete-file file))))
+
+(ert-deftest agent-remote-test-prompted-at-without-a-transcript ()
+  "A session whose transcript is missing or lost has no time, and no error."
+  (dolist (reader (list nil #'ignore (lambda (&rest _) '(:lost "gone"))
+                        (lambda (&rest _) (signal 'file-missing '("gone")))))
+    (cl-letf (((symbol-function 'agent--session-history-reader)
+               (lambda (_) reader)))
+      (with-temp-buffer
+        (should-not (agent-remote--prompted-at (current-buffer)))))))
+
 ;; Adding a backend slot for this would change the layout of a struct with
 ;; live instances, which a running Emacs refuses to reload.
 (ert-deftest agent-remote-test-effort-of-each-backend ()

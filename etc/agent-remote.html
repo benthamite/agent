@@ -644,9 +644,9 @@ async function loadIcons() {
   }
 }
 
-function age(changed) {
-  if (!changed) return "";
-  const s = Math.max(0, Math.floor(Date.now() / 1000 - changed));
+function age(since) {
+  if (!since) return "";
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - since));
   if (s < 60) return s + "s";
   if (s < 3600) return Math.floor(s / 60) + "m";
   if (s < 86400) return Math.floor(s / 3600) + "h";
@@ -807,7 +807,7 @@ function fillCard(el, s) {
   account.textContent = s.account || "";
   const time = document.createElement("span");
   time.className = "age";
-  time.textContent = age(s.changed);
+  time.textContent = age(s.prompted);
   details.append(effortBars(s.effort), fastMark(s.fast), meta, account, time);
   main.append(name, details);
   el.replaceChildren(main);

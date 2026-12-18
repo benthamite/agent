@@ -49,6 +49,7 @@
 
 (require 'agent)
 (require 'agent-report)
+(require 'iso8601)
 (require 'url-util)
 
 ;;;; Forward declarations
@@ -709,12 +710,24 @@ reply then, empty."
 
 ;;;; Session API
 
+;; The time comes from the transcript rather than from session events, so
+;; that it survives a restart of Emacs or of the session, and a turn that a
+;; finished background task starts does not count as a prompt.
+(defvar-local agent-remote--prompt-search nil
+  "What is known of the last prompt in this session's transcript.
+A plist of `:session', the conversation read; `:after' and `:before',
+the offsets where the part read so far ends and starts; and `:time', the
+last prompt's time in seconds since the epoch, or nil while none is
+found.")
+
 (defun agent-remote--sessions ()
   "Return a vector describing every live session for the phone."
   (vconcat (mapcar #'agent-remote--session-summary (agent-session-buffers))))
 
-(defun agent-remote--session-summary (buffer)
-  "Return a plist describing session BUFFER for the phone."
+(defun agent-remote--session-summary (buffer &optional unread)
+  "Return a plist describing session BUFFER for the phone.
+UNREAD non-nil means not to read its transcript, so that `:prompted' is
+the time last found there."
   (let ((changed (buffer-local-value 'agent--session-state-changed-at buffer)))
     (list :id (buffer-name buffer)
           :name (agent-display-name buffer)
@@ -725,7 +738,88 @@ reply then, empty."
           :fast (agent-remote--fast-mode buffer)
           :state (symbol-name (agent-session-display-state buffer))
           :changed (and changed (truncate changed))
+          :prompted (if unread
+                        (plist-get (buffer-local-value
+                                    'agent-remote--prompt-search buffer)
+                                   :time)
+                      (agent-remote--prompted-at buffer))
           :snoozed (if (agent-session-snoozed-p buffer) t :false))))
+
+(defun agent-remote--prompted-at (buffer)
+  "Return when session BUFFER was last sent a prompt, or nil if not known.
+The time is in whole seconds since the epoch.  A call reads only what
+the transcript gained since the last one and, until a prompt is found,
+one stretch further back, so that a long transcript never holds Emacs
+up.  A failure to read gives nil, because neither the list of sessions
+nor a poll of one must fail with it."
+  (when-let* ((reader (agent--session-history-reader buffer)))
+    (with-current-buffer buffer
+      (condition-case nil
+          (progn
+            (setq agent-remote--prompt-search
+                  (agent-remote--search-prompt
+                   agent-remote--prompt-search
+                   (apply-partially reader buffer)))
+            (plist-get agent-remote--prompt-search :time))
+        (error nil)))))
+
+(defun agent-remote--search-prompt (search read)
+  "Return SEARCH brought up to date with the transcript that READ reads.
+SEARCH is as `agent-remote--prompt-search'.  READ is called with a
+number of bytes and the offsets before and after which to read, as a
+`:session-history' function is after its buffer."
+  (let* ((probe (funcall read 0))
+         (size (plist-get probe :size))
+         (known (and search
+                     size
+                     (equal (plist-get search :session)
+                            (plist-get probe :session))
+                     (<= (plist-get search :after) size)))
+         (newer (and known (< (plist-get search :after) size)
+                     (funcall read agent--reply-max-bytes nil
+                              (plist-get search :after)))))
+    (cond ((null size) nil)
+          ((or (not known) (plist-get newer :gap))
+           (agent-remote--search-prompt-from-end read))
+          (t
+           (agent-remote--search-prompt-back
+            (list :session (plist-get search :session)
+                  :after (or (plist-get newer :after)
+                             (plist-get search :after))
+                  :before (plist-get search :before)
+                  :time (or (agent-remote--last-prompt-time newer)
+                            (plist-get search :time)))
+            read)))))
+
+(defun agent-remote--search-prompt-from-end (read)
+  "Return a new prompt search of the last stretch READ reads.
+READ and the value are as in `agent-remote--search-prompt'."
+  (let ((history (funcall read agent--reply-max-bytes)))
+    (list :session (plist-get history :session)
+          :after (plist-get history :after)
+          :before (plist-get history :before)
+          :time (agent-remote--last-prompt-time history))))
+
+(defun agent-remote--search-prompt-back (search read)
+  "Return SEARCH after one stretch further back, if it has no prompt yet.
+SEARCH and READ are as in `agent-remote--search-prompt'."
+  (if (or (plist-get search :time) (zerop (plist-get search :before)))
+      search
+    (let ((history (funcall read agent--reply-max-bytes
+                            (plist-get search :before))))
+      (list :session (plist-get search :session)
+            :after (plist-get search :after)
+            :before (plist-get history :before)
+            :time (agent-remote--last-prompt-time history)))))
+
+(defun agent-remote--last-prompt-time (history)
+  "Return the time of the last prompt in HISTORY, or nil if it has none.
+HISTORY is as a `:session-history' function returns it, and the time is
+in whole seconds since the epoch."
+  (when-let* ((prompt (agent--last-message (plist-get history :messages)
+                                           "user"))
+              (timestamp (plist-get prompt :timestamp)))
+    (truncate (float-time (encode-time (iso8601-parse timestamp))))))
 
 (declare-function agent-claude--current-effort "agent-claude")
 (declare-function agent-codex-status-effort "agent-codex")
@@ -767,14 +861,14 @@ backend that can tell, `terminal' whether the session takes keys, and
 `columns' the terminal's width, at which the screen's lines wrap.
 When REQUEST has `after', `history' is what the session's transcript
 gained since that byte offset; the phone page polls this, so polling
-costs one file status check while nothing is new."
+costs only file status checks while nothing is new."
   (let* ((buffer (agent-remote--session-buffer
                   (agent-remote--query-param request "id")))
          (after (agent-remote--offset-param request "after"))
          (backend (agent-backend (agent--detect-backend buffer)))
          (output (agent-remote--buffer-tail buffer))
          (terminal (agent-session-terminal-p buffer)))
-    (append (agent-remote--session-summary buffer)
+    (append (agent-remote--session-summary buffer (not after))
             (list :output (substring-no-properties output)
                   :terminal (if terminal t :false)
                   :columns (and terminal
