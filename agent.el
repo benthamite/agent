@@ -1115,9 +1115,11 @@ that function is available."
   :group 'agent)
 
 (defcustom agent-hide-snoozed-sessions t
-  "When non-nil, leave snoozed sessions out of the switcher.
+  "When non-nil, leave snoozed sessions out of the switcher and the dashboard.
 A hidden session keeps its key and its buffer, and unsnoozing it brings
-it back.  Toggled by `-z' in `agent-menu'."
+it back.  Toggled by `-z' in `agent-menu'.  The dashboard starts as this
+says, and `agent-dashboard-toggle-snoozed-view' shows the snoozed
+sessions there, or leaves them out, without changing it."
   :type 'boolean
   :group 'agent)
 
