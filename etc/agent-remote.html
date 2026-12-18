@@ -59,11 +59,16 @@
   .card .name { font-size: 17px; font-weight: 600; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
   /* The stripe's color is the only sign of the state, so the second row has
-     room for the time at its right end, where the times of all cards align. */
+     room for the account and the time at its right end.  The time has one
+     width on every card, so the accounts beside it end at one edge. */
   .card .details { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
   .card .meta { flex: 1; min-width: 0; font-size: 13px; color: var(--muted);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card .age { flex: none; font-size: 13px; color: var(--muted);
+  .card .account { flex: 0 1 auto; max-width: 50%; font-size: 13px;
+    color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  .card .age { flex: none; min-width: 4.5ch; text-align: right;
+    font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; }
   .card .icon { display: inline-block; width: 18px; height: 18px;
     margin-right: 6px; vertical-align: -2px; }
@@ -712,6 +717,14 @@ function slot(s) {
   return el;
 }
 
+// The session's own name, without the project, which the card shows apart.
+// A session that has no name of its own goes by its project's.
+function nameInProject(s) {
+  const prefix = s.project + ":";
+  return s.project && s.name.startsWith(prefix) && s.name.length > prefix.length
+    ? s.name.slice(prefix.length) : s.name;
+}
+
 function card(s) {
   const button = document.createElement("button");
   button.className = "card " + s.state + (s.snoozed ? " snoozed" : "");
@@ -726,17 +739,20 @@ function card(s) {
     mark.innerHTML = icon;
     name.append(mark);
   }
-  name.append(s.name);
+  name.append(nameInProject(s));
   const meta = document.createElement("div");
   meta.className = "meta";
-  meta.textContent = [icon ? "" : s.backend, s.account]
+  meta.textContent = [icon ? "" : s.backend, s.project]
     .filter(Boolean).join(" · ");
+  const account = document.createElement("span");
+  account.className = "account";
+  account.textContent = s.account || "";
   const time = document.createElement("span");
   time.className = "age";
   time.textContent = age(s.changed);
   const details = document.createElement("div");
   details.className = "details";
-  details.append(meta, time);
+  details.append(meta, account, time);
   main.append(name, details);
   button.append(main);
   button.addEventListener("click", () => openSession(s));

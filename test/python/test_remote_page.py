@@ -447,26 +447,38 @@ class RemotePageTest(unittest.TestCase):
         self.assertEqual(len(colors), 3)
         self.assertEqual(len(set(colors)), 3)
 
-    def test_cards_show_the_time_at_the_right_and_no_state_label(self):
+    def test_cards_put_project_left_and_account_and_time_right(self):
         cards = self.page.evaluate("""() => {
           const now = Date.now() / 1000;
           show('list-view');
-          listSessions = [["waiting", "a", 5], ["background-waiting", "long ".repeat(40), 7260],
-                          ["busy", "b", 864060], ["unknown", "c", 190]].map(
-            ([state, account, ago]) => ({ id: state, name: "n", backend: "claude-code",
-                                          account, state, changed: now - ago }));
-          renderSessions();
-          return [...document.querySelectorAll('.card')].map((c) => {
-            const age = c.querySelector('.age').getBoundingClientRect();
-            const meta = c.querySelector('.meta').getBoundingClientRect();
-            return { right: age.right, width: age.width, age: c.querySelector('.age').textContent,
-                     apart: meta.right <= age.left, badge: !!c.querySelector('.badge') }; }); }""")
-        self.assertEqual({c["age"] for c in cards}, {"5s", "2h", "10d", "3m"})
-        self.assertEqual(len({c["right"] for c in cards}), 1)
+          listSessions = [["p:fix", "p", "a", 5], ["p:x:y", "p", "long ".repeat(40), 59 * 60 + 5],
+                          ["p", "p", "bb", 864060], ["q:z", "q".repeat(90), "ccc", 365 * 86400 + 60],
+                          ["r:w", "r", "d", null]].map(
+            ([name, project, account, ago], i) => ({ id: "s" + i, name, project, account,
+              backend: "claude-code", state: ["waiting", "background-waiting", "busy", "unknown"][i % 4],
+              changed: ago && now - ago }));
+          return listSessions.map((s) => {
+            const el = card(s);
+            $('list').append(el);
+            const part = (c) => el.querySelector(c);
+            const box = (c) => part(c).getBoundingClientRect();
+            return { name: part('.name').textContent, project: part('.meta').textContent,
+                     account: part('.account').textContent, age: part('.age').textContent,
+                     left: box('.meta').left, accountRight: box('.account').right,
+                     ageRight: box('.age').right, cardRight: el.getBoundingClientRect().right,
+                     apart: box('.meta').right <= box('.account').left &&
+                            box('.account').right <= box('.age').left,
+                     badge: !!part('.badge') }; }); }""")
+        self.assertEqual([c["name"] for c in cards], ["fix", "x:y", "p", "q:z", "w"])
+        self.assertEqual([c["age"] for c in cards], ["5s", "59m", "10d", "365d", ""])
+        self.assertEqual(cards[0]["account"], "a")
+        self.assertTrue(cards[0]["project"].endswith("p"))
+        for edge in ("left", "accountRight", "ageRight"):
+            self.assertEqual(len({c[edge] for c in cards}), 1, edge)
         for c in cards:
-            self.assertGreater(c["width"], 0)
             self.assertTrue(c["apart"])
             self.assertFalse(c["badge"])
+            self.assertLess(c["ageRight"], c["cardRight"])
 
     def test_names_have_the_whole_first_row(self):
         rows = self.page.evaluate("""() => {
