@@ -1586,6 +1586,7 @@ buffers the test made are killed."
     (let ((dashboard (agent-dashboard-test--open)))
       (kill-local-variable 'agent--new-session-context-function)
       (kill-local-variable 'agent--compose-display-action-function)
+      (setq agent-dashboard--released (cons (current-buffer) (float-time)))
       (load (expand-file-name "../agent-dashboard.el"
                               (file-name-directory agent-dashboard-test--file))
             nil t)
@@ -1596,7 +1597,26 @@ buffers the test made are killed."
                     #'agent-dashboard--compose-action))
         (should (memq #'agent-dashboard--follow-point post-command-hook))
         (should (memq #'agent-dashboard--fit-sorted-column
-                      post-command-hook))))))
+                      post-command-hook))
+        (should-not agent-dashboard--released)
+        (agent-dashboard--draw)))))
+
+(ert-deftest agent-dashboard-test-reply-that-names-no-session-stays ()
+  "A reply buffer that says no session, as one from before an update, is kept."
+  (agent-dashboard-test--with-sessions
+    (let ((session (agent-dashboard-test--session "alpha" :state 'waiting)))
+      (agent-dashboard-test--open)
+      (agent-dashboard-test--goto session)
+      (agent-dashboard-reply)
+      (insert "Yes.")
+      (setq agent-dashboard--reply-targets nil)
+      (let ((reply (current-buffer)))
+        (should (string-search
+                 "no longer says which session"
+                 (cadr (should-error (agent-compose-send) :type 'user-error))))
+        (should (buffer-live-p reply))
+        (should (equal (buffer-string) "Yes."))
+        (should-not agent-dashboard-test--sent)))))
 
 (ert-deftest agent-dashboard-test-new-session-on-an-empty-line ()
   "On a line with no session the key is the plain command."

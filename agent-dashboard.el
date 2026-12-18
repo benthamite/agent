@@ -315,7 +315,9 @@ key here or from the menu.  This runs when the mode is turned on, and
 again in an open dashboard when this library is loaded again, as an
 update does: each setting is then made once more and the timer replaced.
 The padding of the list is the room of a session's mark, see
-`agent-dashboard--mark-tag'."
+`agent-dashboard--mark-tag'.  The sessions just dealt with are
+forgotten, since the code loaded before may have noted them otherwise."
+  (setq agent-dashboard--released nil)
   (setq-local tabulated-list-padding (length agent-dashboard--mark-tag)
               revert-buffer-function #'agent-dashboard--revert
               agent--compose-display-action-function
@@ -1798,9 +1800,13 @@ For `agent--compose-send-function'.  Nothing is sent when TEXT is empty.
 TEXT goes to each session unless `agent-dashboard--reply-refusal' gives
 a reason not to send it there.  While there is such a session the buffer
 stays, with TEXT, as a reply to those sessions alone, and an error says
-why each was not sent it."
+why each was not sent it.  So does it stay when it names no session, as
+a buffer opened by the code loaded before an update does."
   (when (string-empty-p text)
     (user-error "Nothing to send"))
+  (unless agent-dashboard--reply-targets
+    (user-error
+     "This buffer no longer says which session it replies to; its text stays"))
   (let* ((outcomes (mapcar (lambda (target)
                              (cons target
                                    (agent-dashboard--reply-refusal target
