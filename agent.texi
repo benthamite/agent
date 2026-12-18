@@ -1341,7 +1341,7 @@ Each session has a line:
 @tab What the session waits for@comma{} or is doing@comma{} in one line
 @end multitable
 
-Each column is as wide as the widest text it holds@comma{} or as its heading@comma{} and no wider@comma{} so that the status@comma{} which is last@comma{} has the rest of the line. A project's name is cut at 24 characters@comma{} a session's at 50 and a task's at 30. The account a session runs under has no column: the preview gives it.
+Each column is as wide as the widest text it holds@comma{} or as its heading@comma{} and no wider@comma{} so that the status@comma{} which is last@comma{} has the rest of the line. The column the list is sorted by is two characters wider@comma{} for the mark that says so. A project's name is cut at 24 characters@comma{} a session's at 50 and a task's at 30. The account a session runs under has no column: the preview gives it.
 
 @findex agent-dashboard-toggle-snoozed-view
 Snoozed sessions are left out of the list@comma{} as @code{agent-hide-snoozed-sessions} leaves them out of the switcher (@ref{Shared commands, , Shared commands}); with that option nil the dashboard starts with them in. @samp{Z} (@code{agent-dashboard-toggle-snoozed-view}) shows them@comma{} and leaves them out again. Shown@comma{} they are in italics and dimmed@comma{} in the face @code{agent-snoozed}@comma{} and come last. While they are left out the mode line says how many there are@comma{} and a session that is snoozed@comma{} from here or elsewhere@comma{} leaves the list at once. A session that is being exited is snoozed first@comma{} so it leaves the list too.

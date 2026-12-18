@@ -165,6 +165,11 @@ A column is as wide as the widest text it holds, or as its name, and no
 wider; the last takes what is left of the line.  The column of icons has
 no name: it is only as wide as an icon.")
 
+(defconst agent-dashboard--sort-mark-width 2
+  "The characters the heading of a column gains when the list is sorted by it.
+A space and the mark that `tabulated-list-init-header' puts after its
+name.")
+
 (defconst agent-dashboard--mark-tag
   (concat (propertize "*" 'face 'agent-dashboard-mark) " ")
   "What the line of a marked session begins with.
@@ -318,6 +323,7 @@ The padding of the list is the room of a session's mark, see
               agent--new-session-context-function
               #'agent-dashboard--new-session-context)
   (add-hook 'post-command-hook #'agent-dashboard--follow-point nil t)
+  (add-hook 'post-command-hook #'agent-dashboard--fit-sorted-column nil t)
   (add-hook 'kill-buffer-hook #'agent-dashboard--teardown nil t)
   (add-hook 'change-major-mode-hook #'agent-dashboard--cancel-timer nil t)
   (agent-dashboard--install-timer))
@@ -577,8 +583,10 @@ loaded."
 
 (defun agent-dashboard--signature (rows)
   "Return what calls for drawing the list again once it changes.
-That is what ROWS show and how many sessions the list leaves out."
-  (cons (agent-dashboard--count-hidden)
+That is how many sessions the list leaves out, the column it is sorted
+by, which is wider for it, and what ROWS show."
+  (list (agent-dashboard--count-hidden)
+        (car tabulated-list-sort-key)
         (mapcar (lambda (row)
                   (mapcar (lambda (key) (plist-get row key))
                           '(:buffer :name :project :instance :state :snoozed
@@ -674,6 +682,7 @@ the preview is brought up to date."
   (let* ((rows (or rows (agent-dashboard--read-rows)))
          (lines (mapcar #'agent-dashboard--line (agent-dashboard--sorted rows)))
          (columns (agent-dashboard--columns-shown lines)))
+    (agent-dashboard--drop-lost-sort-key columns)
     (setq agent-dashboard--drawn-rows rows
           agent-dashboard--signature (agent-dashboard--signature rows)
           agent-dashboard--hidden (agent-dashboard--count-hidden)
@@ -684,7 +693,6 @@ the preview is brought up to date."
                                            (agent-dashboard--entry line columns))
                                          lines)
           agent-dashboard--marked (agent-dashboard--marked-sessions))
-    (agent-dashboard--drop-lost-sort-key)
     (tabulated-list-init-header)
     (agent-dashboard--print)
     (agent-dashboard--fit-list)
@@ -728,16 +736,20 @@ An optional column is shown only when it has text for one of them."
   "Return the `tabulated-list-format' of COLUMNS, each as wide as its text.
 COLUMNS are positions in `agent-dashboard--columns' and LINES what
 `agent-dashboard--line' returned for the sessions listed.  The last
-column takes what is left of the line."
+column takes what is left of the line, and the column the list is sorted
+by has room for the mark that says so."
   (let ((last (car (last columns))))
     (vconcat
      (mapcar (lambda (index)
                (pcase-let ((`(,name ,_cell . ,properties)
                             (nth index agent-dashboard--columns)))
                  (append (list name
-                               (if (eql index last)
-                                   0
-                                 (agent-dashboard--width index lines))
+                               (cond
+                                ((eql index last) 0)
+                                ((equal name (car tabulated-list-sort-key))
+                                 (+ (agent-dashboard--width index lines)
+                                    agent-dashboard--sort-mark-width))
+                                (t (agent-dashboard--width index lines)))
                                (plist-get properties :sort))
                          (and (plist-get properties :right-align)
                               '(:right-align t)))))
@@ -815,15 +827,26 @@ shows it and leave what follows it out of line."
   "Return the line saying what the session of ROW waits for or does."
   (plist-get row :status))
 
-(defun agent-dashboard--drop-lost-sort-key ()
-  "Stop sorting by a column that the list no longer has.
-The column of tasks comes and goes with the sessions that work on one."
+(defun agent-dashboard--drop-lost-sort-key (columns)
+  "Stop sorting by a column that is not among COLUMNS, those the list has now.
+COLUMNS are positions in `agent-dashboard--columns'.  The column of
+tasks comes and goes with the sessions that work on one."
   (when (and tabulated-list-sort-key
-             (not (seq-some (lambda (column)
-                              (equal (car column)
+             (not (seq-some (lambda (index)
+                              (equal (car (nth index agent-dashboard--columns))
                                      (car tabulated-list-sort-key)))
-                            tabulated-list-format)))
+                            columns)))
     (setq tabulated-list-sort-key nil)))
+
+(defun agent-dashboard--fit-sorted-column ()
+  "Draw the list again when a command has just sorted it by another column.
+The column the list is sorted by is wider by the mark that says so, see
+`agent-dashboard--format', and the commands that sort a tabulated list
+print it with the widths it had.  For `post-command-hook' in the
+dashboard buffer."
+  (unless (equal (car tabulated-list-sort-key)
+                 (nth 1 agent-dashboard--signature))
+    (agent-dashboard--tick (current-buffer))))
 
 (defun agent-dashboard--print ()
   "Print the list, leaving the buffer and each window that shows it as it was.

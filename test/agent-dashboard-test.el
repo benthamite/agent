@@ -720,6 +720,36 @@ buffers the test made are killed."
     (should (eq agent-dashboard--order 'attention))
     (should (equal (agent-dashboard-test--listed) '("zeta" "alpha")))))
 
+(ert-deftest agent-dashboard-test-sorted-column-has-room-for-its-mark ()
+  "The column the list is sorted by is wider by its mark, as soon as it is."
+  (agent-dashboard-test--with-sessions
+    (agent-dashboard-test--session "zeta" :state 'waiting :changed 5)
+    (agent-dashboard-test--session "alpha" :state 'busy :changed 50)
+    (agent-dashboard-test--open)
+    (cl-flet ((widths ()
+                (mapcar (lambda (column) (seq-take column 2))
+                        (append tabulated-list-format nil))))
+      (should (equal (widths) '(("State" 7) ("For" 3) ("Project" 7)
+                                ("Session" 7) ("Status" 0))))
+      (should (memq #'agent-dashboard--fit-sorted-column post-command-hook))
+      (agent-dashboard--fit-sorted-column)
+      (should (equal (widths) '(("State" 7) ("For" 3) ("Project" 7)
+                                ("Session" 7) ("Status" 0))))
+      (tabulated-list-sort 3)
+      (should (equal (car tabulated-list-sort-key) "Session"))
+      (agent-dashboard--fit-sorted-column)
+      (should (equal (widths) '(("State" 7) ("For" 3) ("Project" 7)
+                                ("Session" 9) ("Status" 0))))
+      (should (string-search "Session ▼" (format "%s" header-line-format)))
+      (should (equal (agent-dashboard-test--listed) '("alpha" "zeta")))
+      (tabulated-list-sort 1)
+      (agent-dashboard--fit-sorted-column)
+      (should (equal (widths) '(("State" 7) ("For" 5) ("Project" 7)
+                                ("Session" 7) ("Status" 0))))
+      (agent-dashboard-next-order)
+      (should (equal (widths) '(("State" 7) ("For" 3) ("Project" 7)
+                                ("Session" 7) ("Status" 0)))))))
+
 ;;;; Drawing
 
 (ert-deftest agent-dashboard-test-point-stays-on-its-session ()
@@ -1564,7 +1594,9 @@ buffers the test made are killed."
                     #'agent-dashboard--new-session-context))
         (should (eq agent--compose-display-action-function
                     #'agent-dashboard--compose-action))
-        (should (memq #'agent-dashboard--follow-point post-command-hook))))))
+        (should (memq #'agent-dashboard--follow-point post-command-hook))
+        (should (memq #'agent-dashboard--fit-sorted-column
+                      post-command-hook))))))
 
 (ert-deftest agent-dashboard-test-new-session-on-an-empty-line ()
   "On a line with no session the key is the plain command."
