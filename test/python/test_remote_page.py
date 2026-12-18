@@ -54,6 +54,7 @@ class RemotePageTest(unittest.TestCase):
     def setUp(self):
         self.output = output(screen={"mode": "auto mode on"})
         self.history = history()
+        self.older = []
         self.keys = []
         self.sent = []
         self.sessions = [SESSION]
@@ -82,7 +83,8 @@ class RemotePageTest(unittest.TestCase):
         elif "/api/sessions" in url:
             route.fulfill(json={"sessions": self.sessions})
         elif "/api/history" in url:
-            route.fulfill(json=self.history)
+            older = self.older if "before=" in url else None
+            route.fulfill(json=older.pop(0) if older else self.history)
         elif "/api/output" in url:
             data = self.output
             if "after=" not in url:
@@ -284,6 +286,88 @@ class RemotePageTest(unittest.TestCase):
     def test_card_keeps_its_lines_without_a_width(self):
         self.poll(output("waiting", {"card": "a full line\n  and the next"}))
         self.assertEqual(self.text("#card-text"), "a full line\n  and the next")
+
+    def jump(self, direction):
+        self.page.click("#%s-prompt" % direction)
+        self.page.wait_for_function(
+            "!document.getElementById('previous-prompt').disabled")
+        self.page.wait_for_timeout(30)
+
+    def prompt_at_top(self):
+        """Return the text of the message a jump left at the top of the view."""
+        return self.page.evaluate("""() => {
+          const top = document.getElementById('output').getBoundingClientRect().top;
+          const el = [...document.querySelectorAll('.msg')].find(
+            (m) => Math.abs(m.getBoundingClientRect().top - top - 10) <= 2);
+          return el ? el.textContent : null; }""")
+
+    def test_arrows_go_through_the_prompts(self):
+        self.page.evaluate("scrollOutputToBottom()")
+        self.jump("previous")
+        last = int(self.prompt_at_top().split()[1])
+        self.jump("previous")
+        self.assertEqual(self.prompt_at_top(), "question %d" % (last - 1))
+        self.poll()
+        self.assertEqual(self.prompt_at_top(), "question %d" % (last - 1))
+        self.jump("next")
+        self.assertEqual(self.prompt_at_top(), "question %d" % last)
+        for _ in range(30):
+            self.jump("next")
+        self.assertTrue(self.at_bottom())
+
+    def test_previous_from_inside_an_answer_goes_to_its_prompt(self):
+        self.page.evaluate("""() => { const o = document.getElementById('output');
+          const m = document.querySelectorAll('.msg')[21];
+          o.scrollTop += m.getBoundingClientRect().top - o.getBoundingClientRect().top + 30; }""")
+        self.jump("previous")
+        self.assertEqual(self.prompt_at_top(), "question 10")
+
+    def test_an_image_is_part_of_its_prompt(self):
+        time = "2026-12-18T10:00:00Z"
+        messages = history()["messages"]
+        messages[20:21] = [{"role": "user", "text": "with image", "time": time},
+                           {"role": "user", "text": "[image]", "time": time}]
+        self.page.evaluate("(m) => appendMessages(m, true)", messages)
+        self.scroll_to(0)
+        for _ in range(11):
+            self.jump("next")
+        self.assertIn("with image", self.prompt_at_top())
+        self.jump("next")
+        self.assertEqual(self.prompt_at_top(), "question 11")
+        self.jump("previous")
+        self.assertIn("with image", self.prompt_at_top())
+
+    def test_previous_loads_history_until_a_prompt(self):
+        long_answer = {"role": "assistant", "text": "words " * 2000, "time": None}
+        base = dict(history(), messages=[long_answer])
+        self.older = [dict(base, before=500), dict(base, before=200, messages=[]),
+                      dict(base, before=0, messages=[
+                          {"role": "user", "text": "the first", "time": None}, long_answer])]
+        self.page.evaluate("(m) => { appendMessages(m, true); past.before = 900;"
+                           " scrollOutputToBottom(); }", [long_answer])
+        self.jump("previous")
+        self.assertEqual(self.prompt_at_top(), "the first")
+        self.assertEqual(self.older, [])
+
+    def test_previous_stops_at_the_start(self):
+        self.scroll_to(0)
+        self.jump("previous")
+        self.assertEqual(
+            self.page.evaluate("document.getElementById('output').scrollTop"), 0)
+
+    def test_arrows_fit_beside_the_bell_and_the_status(self):
+        self.page.evaluate("""() => { const b = document.getElementById('notify');
+          b.hidden = false;
+          b.innerHTML = '<svg viewBox="0 0 24 24"></svg>';
+          showSessionTrouble('Offline'); }""")
+        for width in (390, 360):
+            self.page.set_viewport_size({"width": width, "height": 780})
+            with self.subTest(width):
+                self.assertLessEqual(self.page.evaluate(
+                    "document.getElementById('session-status')"
+                    ".getBoundingClientRect().right"), width - 12)
+                self.assertLess(self.page.evaluate(
+                    "document.querySelector('.actions-bar').offsetHeight"), 36)
 
     def long_press(self, selector):
         box = self.page.locator(selector).first.bounding_box()

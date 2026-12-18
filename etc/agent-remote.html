@@ -212,8 +212,8 @@
     padding: 8px 12px; background: var(--bg); }
   #session-card { min-height: 0; padding: 10px 14px; }
   #session-card:active { background: var(--panel); }
-  .actions-bar { display: flex; align-items: stretch; gap: 6px; }
-  .actions-bar .toggle { padding: 5px 12px; }
+  .actions-bar { display: flex; align-items: stretch; gap: 4px; }
+  .actions-bar .toggle { padding: 5px 8px; }
   .actions-bar .back { font-size: 18px; line-height: 1; }
   #session-status { margin-left: auto; align-self: center; }
   .toggle { background: var(--panel-2); border-radius: 10px; padding: 8px 9px;
@@ -223,6 +223,11 @@
   .toggle.bell[hidden] { display: none; }
   .toggle.bell.on { color: var(--accent); }
   .toggle.bell svg { width: 16px; height: 16px; display: block; }
+  .toggle.jump { display: flex; align-items: center; justify-content: center; }
+  .toggle.jump svg { width: 16px; height: 16px; display: block; }
+  .toggle.jump:disabled { opacity: .4; }
+  /* Only a transcript tells the prompts apart. */
+  #session-view:not(.transcript) .jump { display: none; }
   .list-tools { gap: 8px; font-size: 13px; }
   .list-tools .status { flex: 1; min-width: 0; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
@@ -325,6 +330,12 @@
       <button class="toggle" id="restart">Restart</button>
       <button class="toggle danger" id="exit">Exit</button>
       <button class="toggle bell" id="notify" hidden></button>
+      <button class="toggle jump" id="previous-prompt" aria-label="Previous prompt" title="Previous prompt"><svg
+        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+      <button class="toggle jump" id="next-prompt" aria-label="Next prompt" title="Next prompt"><svg
+        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
       <span id="session-status" class="status"></span>
     </div>
   </header>
@@ -1015,6 +1026,7 @@ function resetSessionView() {
   $("output").style.paddingBottom = "";
   $("messages").replaceChildren();
   $("history-bar").classList.remove("shown");
+  $("previous-prompt").disabled = false;
   applyViewMode();
 }
 
@@ -1106,8 +1118,10 @@ async function refreshSession(forceBottom) {
   }
 }
 
+// This close to its end, a conversation is followed as it grows.
+const FOLLOW_ZONE = 40;
 function isAtBottom(el) {
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  return el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_ZONE;
 }
 
 // The padding an overlay adds keeps the end of the conversation above
@@ -1304,6 +1318,7 @@ async function fetchPast(id, params) {
 function messageElement(m) {
   const el = document.createElement("div");
   el.className = "msg " + m.role;
+  if (m.time) el.dataset.time = m.time;
   if (m.role === "user" && m.time) {
     const when = document.createElement("div");
     when.className = "when";
@@ -1673,11 +1688,17 @@ function messageElements(messages) {
   return fragment;
 }
 
-async function loadOlder() {
+// Returns a promise of the stretch's arrival, the one under way if any.
+function loadOlder() {
   const state = past;
-  if (!current || !state || state.loading || !state.available
-      || state.before === 0) return;
-  const id = current;
+  if (state && state.loading) return state.older;
+  if (!current || !state || !state.available || state.before === 0)
+    return Promise.resolve();
+  state.older = fetchOlder(current, state);
+  return state.older;
+}
+
+async function fetchOlder(id, state) {
   state.loading = true;
   state.failed = false;
   renderHistoryBar();
@@ -1763,6 +1784,58 @@ function historyNote(state) {
 
 function onOutputScroll() {
   if (past && !past.failed && $("output").scrollTop < 300) loadOlder();
+}
+
+// The messages that start a prompt of the user's.  An image sent with a
+// prompt is a message of its own, with the prompt's time.
+function promptElements() {
+  return [...document.querySelectorAll("#messages > .msg.user")].filter((el) => {
+    const before = el.previousElementSibling;
+    return !(before && before.classList.contains("user") && el.dataset.time
+             && before.dataset.time === el.dataset.time);
+  });
+}
+
+// How far EL's top is below where a jump to it puts it.
+const PROMPT_MARGIN = 10;
+function promptOffset(el) {
+  return el.getBoundingClientRect().top
+    - $("output").getBoundingClientRect().top - PROMPT_MARGIN;
+}
+
+// Within FOLLOW_ZONE of the end, the next refresh would undo the jump, so
+// from the end a prompt that close above does not count.
+function promptAbove() {
+  const limit = isOutputAtBottom() ? -FOLLOW_ZONE : -2;
+  return promptElements().findLast((el) => promptOffset(el) < limit);
+}
+
+// Goes to the closest prompt that starts above the view, loading older
+// history until there is one, or else to the start of the conversation.
+async function previousPrompt() {
+  const state = past;
+  const button = $("previous-prompt");
+  button.disabled = true;
+  try {
+    let prompt = promptAbove();
+    while (!prompt && state.available && state.before !== 0) {
+      await loadOlder();
+      if (state !== past) return;
+      if (state.failed) break;
+      prompt = promptAbove();
+    }
+    $("output").scrollTop = prompt ? $("output").scrollTop + promptOffset(prompt) : 0;
+  } finally {
+    if (state === past) button.disabled = false;
+  }
+}
+
+// Goes to the closest prompt that starts below the top of the view, or
+// else to the end of the conversation.
+function nextPrompt() {
+  const prompt = promptElements().find((el) => promptOffset(el) > 2);
+  if (prompt) $("output").scrollTop += promptOffset(prompt);
+  else scrollOutputToBottom();
 }
 
 function schedule() {
@@ -2401,6 +2474,8 @@ $("attach-file").addEventListener("change", (e) => {
 });
 $("back").addEventListener("click", () => history.back());
 $("older").addEventListener("click", loadOlder);
+$("previous-prompt").addEventListener("click", previousPrompt);
+$("next-prompt").addEventListener("click", nextPrompt);
 $("output").addEventListener("scroll", onOutputScroll, { passive: true });
 $("restart").addEventListener("click", openRestart);
 $("restart-cancel").addEventListener("click", closeSheets);
