@@ -722,6 +722,49 @@ CONTENT is written as UTF-8."
                  " a dialog taller" " than the screen" 'rule " ❯ 1. Yes")))
     (should (= (plist-get (agent-claude-cli-screen-panel screen) :start) 0))))
 
+(ert-deftest agent-claude-cli-test-panel-dialog-below-the-banner ()
+  "A dialog that opens a session's first turn starts below the banner.
+No message is on the screen yet, only the banner and the prompt, and
+neither is part of the dialog: a numbered line of the prompt is no
+option of it.  The screen is as Claude Code 2.1.352 draws it."
+  (let* ((screen (agent-claude-cli-test--screen
+                  "" " ▐▛███▛█   Claude Code v2.1.352"
+                  "▝▜██████▀  Opus 5.5 with medium effort · Claude Ultra"
+                  " ▝▝   ▝▝   ~/repo/project" "" ""
+                  "❯ - Call the AskUserQuestion tool once, with"
+                  "  1. the question \"Proceed?\" and two options." ""
+                  'rule "  Ask · Test" "" "  Proceed?" "  ❯ 1. Yes"
+                  "       Proceed with the test." "    2. No"
+                  "       Do not proceed." "    3. Type something else" ""
+                  "  ↑/↓ to navigate · enter to select · esc to cancel"))
+         (lines (agent-claude-cli-test--panel-lines screen))
+         (state (agent-claude-cli-screen-state screen)))
+    (should (plist-get state :dialog))
+    (should (equal (car lines) agent-claude-cli-test--rule))
+    (should (member "  Proceed?" lines))
+    (should-not (seq-some (lambda (line)
+                            (string-match-p "Claude Code v\\|AskUserQuestion"
+                                            line))
+                          lines))
+    (should (equal (plist-get state :labels)
+                   '(("1" . "Yes") ("2" . "No")
+                     ("3" . "Type something else"))))))
+
+(ert-deftest agent-claude-cli-test-panel-banner-is-told-by-its-drawing ()
+  "Only the banner's own line is a mark, and a later mark comes before it."
+  (let ((screen (agent-claude-cli-test--screen
+                 "" " ▐▛███▛█   Claude Code v2.1.352" " an unknown prompt"
+                 " ❯ 1. Yes")))
+    (should (= (plist-get (agent-claude-cli-screen-panel screen) :start) 1)))
+  (let ((screen (agent-claude-cli-test--screen
+                 "❯ Does Claude Code v2 have hooks?" "  Claude Code v2 does."
+                 'rule " ❯ 1. Yes")))
+    (should (= (plist-get (agent-claude-cli-screen-panel screen) :start) 0)))
+  (let ((screen (agent-claude-cli-test--screen
+                 " ▐▛███▛█   Claude Code v2.1.352" 'rule "⏺ Earlier text"
+                 'rule " ❯ 1. Yes")))
+    (should (= (plist-get (agent-claude-cli-screen-panel screen) :start) 3))))
+
 (ert-deftest agent-claude-cli-test-panel-past-prompt-is-not-the-box ()
   "A rule followed by a past prompt, with a space, is not an input box."
   (let ((screen (agent-claude-cli-test--screen

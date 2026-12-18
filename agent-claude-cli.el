@@ -564,6 +564,14 @@ be a dialog's option.")
   "Regexp matching the line Claude Code prints when a turn has ended.
 The running spinner may use the same glyph, but has an ellipsis.")
 
+(defconst agent-claude-cli--screen-banner-regexp
+  "\\`[ \t]*[\u2580-\u259f][ \u2580-\u259f]*[ \t]+Claude Code v[0-9]"
+  "Regexp matching the line of Claude Code's start-up banner that names it.
+The line opens with the banner's drawing, in block elements, as in
+\" ▐▛███▛█   Claude Code v2.1.352\".  Text that only mentions Claude
+Code has no such drawing before it.  Last verified against Claude Code
+2.1.352 on 2026-12-17.")
+
 (defconst agent-claude-cli--screen-spinner-regexp
   "\\`[^[:space:][:alnum:]] \\([[:alpha:]][^…(]*…\\)\\(?: *(\\(.*\\))\\)?"
   "Regexp matching Claude Code's spinner line, such as \"✢ Forging… (4m 35s)\".
@@ -661,25 +669,33 @@ it, since then nothing is still being written."
   "Return the index where a dialog on a screen with no input box shows from.
 LINES is the screen as a vector and RULES the indices of its rules, last
 first.  A dialog opens with a rule and may hold more, so take the topmost
-rule below the nearest message or ended turn, which no dialog holds.  A
-past prompt is no such mark, as it reads like an option.  Without a mark
-the dialog may have outgrown the screen, leaving only its inner rules,
-so show all of it."
+rule below the nearest message, ended turn or start-up banner, none of
+which a dialog holds.  A past prompt is no such mark, as it reads like an
+option.  Without a mark the dialog may have outgrown the screen, leaving
+only its inner rules, so show all of it."
   (let ((mark (agent-claude-cli--screen-last-mark lines)))
     (cond ((null mark) 0)
           ((car (last (seq-filter (lambda (rule) (> rule mark)) rules))))
           (t mark))))
 
 (defun agent-claude-cli--screen-last-mark (lines)
-  "Return the index of the last message or ended turn in vector LINES, or nil."
+  "Return the index of the last line of vector LINES no dialog holds, or nil.
+That is a message, an ended turn or the start-up banner.  The banner is
+what marks the dialog that opens a session's first turn, before any
+message: without it the prompt above that dialog, and any numbered line
+in it, would read as part of the dialog."
   (let ((index (1- (length lines))) (found nil))
     (while (and (not found) (>= index 0))
-      (let ((line (aref lines index)))
-        (when (or (string-match-p agent-claude-cli--screen-message-regexp line)
-                  (string-match-p agent-claude-cli--screen-done-regexp line))
-          (setq found index)))
+      (when (agent-claude-cli--screen-mark-p (aref lines index))
+        (setq found index))
       (setq index (1- index)))
     found))
+
+(defun agent-claude-cli--screen-mark-p (line)
+  "Return non-nil when screen LINE is one that no dialog holds."
+  (or (string-match-p agent-claude-cli--screen-message-regexp line)
+      (string-match-p agent-claude-cli--screen-done-regexp line)
+      (string-match-p agent-claude-cli--screen-banner-regexp line)))
 
 (defun agent-claude-cli-screen-state (screen)
   "Return what the text of a Claude Code SCREEN shows that a transcript cannot.
