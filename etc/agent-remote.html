@@ -70,8 +70,7 @@
   .card .age { flex: none; min-width: 4.5ch; text-align: right;
     font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; }
-  .card .icon { display: inline-block; width: 18px; height: 18px;
-    margin-right: 6px; vertical-align: -2px; }
+  .card .icon { flex: none; width: 18px; height: 18px; }
   .card .icon svg { width: 100%; height: 100%; display: block; }
   .badge { font-size: 12px; font-weight: 700; text-transform: uppercase;
     letter-spacing: .04em; padding: 4px 8px; border-radius: 8px;
@@ -732,14 +731,16 @@ function card(s) {
   main.className = "main";
   const name = document.createElement("div");
   name.className = "name";
+  name.append(nameInProject(s));
+  const details = document.createElement("div");
+  details.className = "details";
   const icon = icons[s.backend];
   if (icon) {
     const mark = document.createElement("span");
     mark.className = "icon";
     mark.innerHTML = icon;
-    name.append(mark);
+    details.append(mark);
   }
-  name.append(nameInProject(s));
   const meta = document.createElement("div");
   meta.className = "meta";
   meta.textContent = [icon ? "" : s.backend, s.project]
@@ -750,8 +751,6 @@ function card(s) {
   const time = document.createElement("span");
   time.className = "age";
   time.textContent = age(s.changed);
-  const details = document.createElement("div");
-  details.className = "details";
   details.append(meta, account, time);
   main.append(name, details);
   button.append(main);

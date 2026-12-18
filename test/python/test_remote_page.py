@@ -450,12 +450,14 @@ class RemotePageTest(unittest.TestCase):
     def test_cards_put_project_left_and_account_and_time_right(self):
         cards = self.page.evaluate("""() => {
           const now = Date.now() / 1000;
+          icons = { "claude-code": "<svg viewBox='0 0 1 1'></svg>",
+                    "codex": "<svg viewBox='0 0 2 1'></svg>" };
           show('list-view');
           listSessions = [["p:fix", "p", "a", 5], ["p:x:y", "p", "long ".repeat(40), 59 * 60 + 5],
                           ["p", "p", "bb", 864060], ["q:z", "q".repeat(90), "ccc", 365 * 86400 + 60],
                           ["r:w", "r", "d", null]].map(
             ([name, project, account, ago], i) => ({ id: "s" + i, name, project, account,
-              backend: "claude-code", state: ["waiting", "background-waiting", "busy", "unknown"][i % 4],
+              backend: i % 2 ? "codex" : "claude-code", state: ["waiting", "background-waiting", "busy", "unknown"][i % 4],
               changed: ago && now - ago }));
           return listSessions.map((s) => {
             const el = card(s);
@@ -464,7 +466,9 @@ class RemotePageTest(unittest.TestCase):
             const box = (c) => part(c).getBoundingClientRect();
             return { name: part('.name').textContent, project: part('.meta').textContent,
                      account: part('.account').textContent, age: part('.age').textContent,
-                     left: box('.meta').left, accountRight: box('.account').right,
+                     left: box('.meta').left, nameLeft: box('.name').left,
+                     iconLeft: box('.icon').left, iconRight: box('.icon').right,
+                     below: box('.icon').top >= box('.name').bottom, accountRight: box('.account').right,
                      ageRight: box('.age').right, cardRight: el.getBoundingClientRect().right,
                      apart: box('.meta').right <= box('.account').left &&
                             box('.account').right <= box('.age').left,
@@ -472,11 +476,14 @@ class RemotePageTest(unittest.TestCase):
         self.assertEqual([c["name"] for c in cards], ["fix", "x:y", "p", "q:z", "w"])
         self.assertEqual([c["age"] for c in cards], ["5s", "59m", "10d", "365d", ""])
         self.assertEqual(cards[0]["account"], "a")
-        self.assertTrue(cards[0]["project"].endswith("p"))
-        for edge in ("left", "accountRight", "ageRight"):
+        self.assertEqual(cards[0]["project"], "p")
+        for edge in ("iconLeft", "left", "accountRight", "ageRight"):
             self.assertEqual(len({c[edge] for c in cards}), 1, edge)
         for c in cards:
             self.assertTrue(c["apart"])
+            self.assertTrue(c["below"])
+            self.assertEqual(c["iconLeft"], c["nameLeft"])
+            self.assertLess(c["iconRight"], c["left"])
             self.assertFalse(c["badge"])
             self.assertLess(c["ageRight"], c["cardRight"])
 
