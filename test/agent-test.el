@@ -1905,6 +1905,38 @@ sentinel has run."
         (agent-exit)
         (should (agent-session-snoozed-p buf))))))
 
+(ert-deftest agent-test-exit-sends-session-to-background ()
+  "Move the session off its window, which stays, before the chain runs."
+  (let ((agent-backends nil)
+        (agent-before-exit-functions nil)
+        (other (generate-new-buffer "*agent-exit-other*"))
+        shown-during-chain)
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer other)
+          (with-temp-buffer
+            (rename-buffer "*one:~/repo/project/:default*" t)
+            (let ((buf (current-buffer))
+                  (window (selected-window)))
+              (switch-to-buffer buf)
+              (apply #'agent-register-backend
+                     'one
+                     (agent-test--backend
+                      :buffer-p (lambda (candidate) (eq candidate buf))))
+              (add-hook 'agent-before-exit-functions
+                        (lambda (_backend buffer)
+                          (setq shown-during-chain
+                                (get-buffer-window-list buffer nil t))
+                          nil))
+              (with-current-buffer buf
+                (agent-exit))
+              (should-not shown-during-chain)
+              (should (window-live-p window))
+              (should (eq (window-buffer window) other))
+              (should (eq (car (last (buffer-list))) buf)))))
+      (kill-buffer other))))
+
 (ert-deftest agent-test-exit-declined-confirmation-leaves-session-unsnoozed ()
   "Do not snooze the session when the exit is declined at confirmation."
   (let ((agent-backends nil)

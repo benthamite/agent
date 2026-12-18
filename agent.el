@@ -6296,10 +6296,11 @@ repeated calls and pre-existing sentinels all run."
 (defun agent-exit ()
   "Exit the current AI session and kill its buffer.
 Once any pending captured prompts are confirmed away, snoozes the
-session, so that it stays out of the way while the before-exit chain
-runs, then runs that chain and submits `/exit'.  Claude Code handles
-`/exit' natively; the codex backend intercepts it and kills the
-session, since the Codex CLI has no `/exit'."
+session and moves its buffer to the background, as
+`agent--send-to-background' does, so that it stays out of the way while
+the before-exit chain runs, then runs that chain and submits `/exit'.
+Claude Code handles `/exit' natively; the codex backend intercepts it
+and kills the session, since the Codex CLI has no `/exit'."
   (interactive)
   (let* ((session (or (agent-session)
                       (user-error "Not in an AI session buffer")))
@@ -6309,9 +6310,11 @@ session, since the Codex CLI has no `/exit'."
       (agent--exit-confirmed backend buffer))))
 
 (defun agent--exit-confirmed (backend buffer)
-  "Snooze BACKEND session BUFFER, run the before-exit chain, then exit it."
+  "Snooze BACKEND session BUFFER, run the before-exit chain, then exit it.
+BUFFER goes to the background first; see `agent--send-to-background'."
   (unless (agent-session-snoozed-p buffer)
     (agent-toggle-snooze buffer))
+  (agent--send-to-background buffer)
   (when (agent--run-before-exit-functions backend buffer)
     (agent--exit-session buffer)))
 
@@ -6345,6 +6348,15 @@ has already confirmed the exit."
     (with-current-buffer buffer
       (setq-local agent-warn-kill-with-branches nil))
     (agent--exit-confirmed backend buffer)))
+
+(defun agent--send-to-background (buffer)
+  "Take BUFFER off the screen and put it last among the buffers.
+Every window showing BUFFER shows the buffer it showed before, as
+`switch-to-prev-buffer' picks it, and stays: no window is deleted.
+BUFFER is then buried, so that it is not the buffer offered next."
+  (dolist (window (get-buffer-window-list buffer nil t))
+    (switch-to-prev-buffer window 'bury))
+  (bury-buffer buffer))
 
 (defun agent--exit-session (buffer)
   "Exit session BUFFER without re-running before-exit hooks.
