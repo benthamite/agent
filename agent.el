@@ -2518,21 +2518,20 @@ window that was selected before BUFFER was shown."
 ;;;; New session from a prompt
 
 (defcustom agent-new-session-backend nil
-  "The backend `agent-new-session' offers when it has none to go by.
-It has one to go by in a session buffer, whose backend it takes, and
-once it has started a session, whose backend it takes again.  Otherwise
-it offers this backend, or with nil the first one registered.  The
-compose buffer names the backend it will start and
-`agent-new-session-next-backend' changes it there."
-  :type '(choice (const :tag "The first one registered" nil)
+  "The backend of a session that `agent-new-session' starts.
+A symbol that names a registered backend, such as `claude-code' or
+`codex'.  With nil, or a backend that is not registered, the command
+takes the backend of the session it is called from, and elsewhere the
+first one registered.  The compose buffer names the backend it will
+start, and `agent-new-session-next-backend' changes it there for that
+one session: the choice is not remembered."
+  :type '(choice (const :tag "That of the session at hand, else the first"
+                        nil)
                  (symbol :tag "Backend"))
   :group 'agent)
 
 (defconst agent--new-session-buffer-name "*agent-new-session*"
   "Name of the buffer in which the first prompt of a new session is written.")
-
-(defvar agent--new-session-backend nil
-  "The backend `agent-new-session' last started a session of, or nil.")
 
 (defvar-local agent--new-session-context nil
   "Where the session this compose buffer describes will run.
@@ -2570,9 +2569,9 @@ See `agent-new-session', which opens the buffer."
 (defun agent-new-session ()
   "Write the first prompt of a new session, which starts once it is sent.
 A buffer opens below the selected window for the prompt.  Nothing is
-asked: the session will run the backend of the session this is called
-from, else the backend this command last started, else
-`agent-new-session-backend'; in the directory a session started from
+asked: the session will run `agent-new-session-backend', which you set,
+or without it the backend of the session this is called from, else the
+first one registered; in the directory a session started from
 here runs in; under the account that directory gets.  The header line
 names all three, and in the buffer
 \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] takes
@@ -2612,21 +2611,24 @@ See `agent--new-session-context'.  No account is chosen.  A buffer says
 where itself with `agent--new-session-context-function'."
   (or (and agent--new-session-context-function
            (funcall agent--new-session-context-function))
-      (let ((backend (agent--new-session-default-backend)))
-        (list :backend backend
-              :directory (or (agent--ambient-directory backend)
-                             (agent--session-source-directory
-                              default-directory))
-              :selection nil))))
+      (agent--new-session-context-for (agent--new-session-default-backend))))
+
+(defun agent--new-session-context-for (backend)
+  "Return where a session of BACKEND started from the current buffer would run.
+See `agent--new-session-context'.  No account is chosen."
+  (list :backend backend
+        :directory (or (agent--ambient-directory backend)
+                       (agent--session-source-directory default-directory))
+        :selection nil))
 
 (defun agent--new-session-default-backend ()
   "Return the backend `agent-new-session' offers in the current buffer.
-That is the buffer's own when it is a session, else the one the command
-last started a session of, else `agent-new-session-backend', else the
-first one registered."
-  (or (agent--detect-backend)
-      (agent--registered-backend agent--new-session-backend)
-      (agent--registered-backend agent-new-session-backend)
+That is `agent-new-session-backend' when it names a registered backend,
+else the buffer's own when it is a session, else the first one
+registered.  What the command started last has no say: a backend chosen
+for one session in the compose buffer is not the next session's."
+  (or (agent--registered-backend agent-new-session-backend)
+      (agent--detect-backend)
       (caar agent-backends)
       (user-error "No AI backends registered")))
 
@@ -2842,10 +2844,9 @@ the window it deleted would be the selected one."
 
 (defun agent--new-session-started (buffer context prompt shown)
   "Record that session BUFFER was started in CONTEXT with PROMPT.
-The backend becomes the one `agent-new-session' offers next, PROMPT is
-kept until the session takes it, see `agent--first-prompt', and unless
-SHOWN is non-nil the echo area names the session nobody saw start."
-  (setq agent--new-session-backend (plist-get context :backend))
+PROMPT is kept until the session takes it, see `agent--first-prompt',
+and unless SHOWN is non-nil the echo area names the session nobody saw
+start."
   (when prompt
     (agent--keep-first-prompt
      buffer (plist-put (copy-sequence context) :text prompt)))

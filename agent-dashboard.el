@@ -1666,11 +1666,12 @@ The list shows it the next time it is drawn."
   "Return where a session like the one at point would run, or nil.
 For `agent--new-session-context-function', which makes `agent-new-session'
 in the dashboard write the first prompt of a session with the backend
-and the directory of the one at point.  Nil, on a line with no session,
+and the directory of the one at point, whatever
+`agent-new-session-backend' says.  Nil, on a line with no session,
 leaves both to that command."
   (when-let* ((session (agent-dashboard--session-at-point t)))
     (with-current-buffer session
-      (agent--new-session-default-context))))
+      (agent--new-session-context-for (agent--detect-backend)))))
 
 (defun agent-dashboard--compose-action ()
   "Return how a buffer to write in is shown from the dashboard, or nil.

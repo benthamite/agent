@@ -72,7 +72,6 @@ be asked: a question in the minibuffer fails the test.  The windows are
 put back afterwards, and the buffers the tests made are killed."
   (declare (indent 0) (debug t))
   `(let ((agent-backends nil)
-         (agent--new-session-backend nil)
          (agent-new-session-backend nil)
          (agent-new-session-test--started nil)
          (agent-new-session-test--fail nil)
@@ -215,22 +214,20 @@ turned on, so the keys are looked up in the keymap that binds them."
       (should-not (string-search "%" (string-replace "%%" "" header))))))
 
 (ert-deftest agent-new-session-test-backend-offered ()
-  "The backend is the session's, else the last started, else the option's."
+  "The backend is the option's, else the session's, else the first registered."
   (agent-new-session-test--with-backends
     (should (eq (agent--new-session-default-backend) 'one))
     (let ((agent-new-session-backend 'two))
       (should (eq (agent--new-session-default-backend) 'two)))
     (let ((agent-new-session-backend 'gone))
       (should (eq (agent--new-session-default-backend) 'one)))
-    (let ((agent--new-session-backend 'two)
-          (agent-new-session-backend 'one))
-      (should (eq (agent--new-session-default-backend) 'two)))
     (let ((session (agent-new-session-test--start
                     (agent-session-create :backend 'two
-                                          :directory "~/repo/other/")))
-          (agent--new-session-backend 'one))
+                                          :directory "~/repo/other/"))))
       (with-current-buffer session
-        (should (eq (agent--new-session-default-backend) 'two)))))
+        (should (eq (agent--new-session-default-backend) 'two))
+        (let ((agent-new-session-backend 'one))
+          (should (eq (agent--new-session-default-backend) 'one))))))
   (let ((agent-backends nil))
     (should-error (agent--new-session-default-backend) :type 'user-error)))
 
@@ -363,7 +360,7 @@ turned on, so the keys are looked up in the keymap that binds them."
       (agent-new-session-test--write "half a thought")
       (agent-new-session-next-backend)
       (agent--compose-hide (current-buffer)))
-    (let ((agent--new-session-backend 'one))
+    (let ((agent-new-session-backend 'one))
       (with-temp-buffer
         (agent-new-session)
         (should (equal (buffer-string) "half a thought"))
@@ -427,8 +424,7 @@ turned on, so the keys are looked up in the keymap that binds them."
           (should (eq (window-buffer window) origin))
           (should (eq (current-buffer) origin))
           (should (= (point) 6))
-          (should (= (window-point window) 6))
-          (should (eq agent--new-session-backend 'one)))))))
+          (should (= (window-point window) 6)))))))
 
 (ert-deftest agent-new-session-test-prefix-argument-shows-the-session ()
   "With a prefix argument the session is started with the prompt and shown."
@@ -565,7 +561,6 @@ buffer name then records as \"default\"."
   (agent-new-session-test--with-backends
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
-      (setq agent--new-session-backend 'two)
       (agent-new-session-test--write "do the thing")
       (agent-new-session-next-backend)
       (let ((compose (current-buffer))
@@ -575,13 +570,14 @@ buffer name then records as \"default\"."
         (should (eq (window-buffer) compose))
         (should (eq (current-buffer) compose))
         (should (equal (buffer-string) "do the thing"))
-        (should (eq (plist-get agent--new-session-context :backend) 'one))
-        (should (eq agent--new-session-backend 'two))
+        (should (eq (plist-get agent--new-session-context :backend) 'two))
         (should-not agent-new-session-test--started)
         (setq agent-new-session-test--fail nil)
         (agent-compose-send)
         (should-not (buffer-live-p compose))
-        (should (eq agent--new-session-backend 'one))))))
+        (should (eq (agent-session-backend
+                     (nth 1 (agent-new-session-test--latest)))
+                    'two))))))
 
 (ert-deftest agent-new-session-test-quit-during-start-keeps-the-draft ()
   "Quitting while the session starts shows the buffer again with its text."

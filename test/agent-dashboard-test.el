@@ -1537,8 +1537,7 @@ buffers the test made are killed."
     (let ((session (agent-dashboard-test--session
                     "alpha" :state 'waiting :backend 'two
                     :directory "~/repo/other/"))
-          (agent--new-session-backend nil)
-          (agent-new-session-backend nil))
+          (agent-new-session-backend 'one))
       (agent-dashboard-test--open)
       (agent-dashboard-test--goto session)
       (should (eq (key-binding (kbd "c")) 'agent-new-session))
@@ -1570,8 +1569,7 @@ buffers the test made are killed."
 (ert-deftest agent-dashboard-test-new-session-on-an-empty-line ()
   "On a line with no session the key is the plain command."
   (agent-dashboard-test--with-sessions
-    (let ((agent--new-session-backend nil)
-          (agent-new-session-backend 'two))
+    (let ((agent-new-session-backend 'two))
       (agent-dashboard-test--open)
       (agent-new-session)
       (should (derived-mode-p 'agent-new-session-mode))
