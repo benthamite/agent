@@ -2464,11 +2464,28 @@ a layout of their own, such as the dashboard, sets it.")
 ;; old code.  Keys the user bound in the keymap stay.
 (keymap-set agent-compose-mode-map "C-c C-c" #'agent-compose-send)
 (keymap-set agent-compose-mode-map "C-c C-k" #'agent-compose-cancel)
+(keymap-set agent-compose-mode-map "C-c C-y" #'agent-compose-attach-image)
+(keymap-set agent-compose-mode-map "<remap> <yank>" #'agent-compose-yank)
+
+(defconst agent--clipboard-image-types
+  '((image/png . ".png") (image/jpeg . ".jpg") (image/tiff . ".tiff"))
+  "The types of image read from the clipboard, each with its file extension.
+The first type the clipboard offers is the one read.")
+
+(defconst agent--clipboard-text-types
+  '(STRING UTF8_STRING TEXT COMPOUND_TEXT text/plain
+           text/plain\;charset=utf-8)
+  "The types under which a clipboard offers plain text.")
+
+(defconst agent--session-image-extensions '(".png" ".jpg")
+  "The extensions of the image files a session can be given as they are.")
 
 (define-derived-mode agent-compose-mode text-mode "Agent-Compose"
   "Mode for writing a prompt that a command of this package then sends.
 \\[agent-compose-send] sends the text and \\[agent-compose-cancel] gives
-it up.")
+it up.  Pasting, with \\[agent-compose-yank], attaches the image the
+clipboard holds when it holds an image and no text, and
+\\[agent-compose-attach-image] attaches it whatever else is there.")
 
 (defun agent-compose-send (&optional arg)
   "Send the text written in the current buffer.
@@ -2490,6 +2507,106 @@ Text that is not blank is put on the kill ring first."
     (message (if (string-empty-p text)
                  "Cancelled"
                "Cancelled; the text is on the kill ring"))))
+
+(defun agent-compose-yank (&optional arg)
+  "Paste as `yank' does, or attach the image the clipboard holds.
+When the clipboard holds an image and no text, which `yank' would pass
+over for the last text killed, attach the image as
+`agent-compose-attach-image' does.  Otherwise call `yank' with the raw
+prefix argument ARG."
+  (interactive "*P")
+  (if (agent--clipboard-image-alone-p)
+      (agent-compose-attach-image)
+    (yank arg)))
+
+(defun agent-compose-attach-image ()
+  "Save the image the clipboard holds and insert the name of its file.
+The image goes to a temporary file only this user can read, which the
+system's cleanup of temporary files removes in time.  The name of the
+file is inserted at point, and a session sent a text that names the file
+reads the image.  A PNG or JPEG image is saved as it is; another is
+converted to PNG with `sips', which macOS provides."
+  (interactive "*")
+  (let ((file (agent--save-clipboard-image)))
+    (agent--insert-file-name file)
+    (message "Attached the image in the clipboard: %s" file)))
+
+(defun agent--clipboard-image-alone-p ()
+  "Return non-nil when the clipboard holds an image and no plain text."
+  (let ((targets (agent--clipboard-targets)))
+    (and (agent--clipboard-image-type targets)
+         (not (seq-some (lambda (type) (memq type targets))
+                        agent--clipboard-text-types)))))
+
+(defun agent--clipboard-targets ()
+  "Return the types of data the clipboard offers, as a list of symbols.
+The list is empty where Emacs cannot ask, as on a text terminal."
+  (let ((targets (gui-get-selection 'CLIPBOARD 'TARGETS)))
+    (if (vectorp targets)
+        (append targets nil)
+      (ensure-list targets))))
+
+(defun agent--clipboard-image-type (targets)
+  "Return the type of image to read from a clipboard that offers TARGETS.
+TARGETS is a list of symbols.  The type is the first of those in
+`agent--clipboard-image-types' that is among them, or nil."
+  (seq-find (lambda (type) (memq type targets))
+            (mapcar #'car agent--clipboard-image-types)))
+
+(defun agent--save-clipboard-image ()
+  "Save the image the clipboard holds and return the name of its file.
+The file is one a session can read, see `agent--session-image'.  Signal
+a `user-error' when the clipboard holds no image."
+  (let* ((type (agent--clipboard-image-type (agent--clipboard-targets)))
+         (data (and type (gui-get-selection 'CLIPBOARD type))))
+    (unless (and (stringp data) (not (string-empty-p data)))
+      (user-error "The clipboard holds no image"))
+    (agent--session-image
+     (agent--save-image data (alist-get type agent--clipboard-image-types)))))
+
+(defun agent--save-image (data extension)
+  "Write image DATA to a new temporary file and return the name of the file.
+DATA is a string of bytes and EXTENSION the extension of the file, with
+its period.  Only this user can read the file, and the system's cleanup
+of temporary files removes it."
+  (let ((file (make-temp-file "agent-image-" nil extension))
+        (coding-system-for-write 'binary))
+    (write-region data nil file nil 'silent)
+    file))
+
+(defun agent--session-image (file)
+  "Return an image file a session can read that holds the image in FILE.
+That is FILE itself when its extension is among
+`agent--session-image-extensions'.  Otherwise the image is converted to
+PNG with `sips', FILE is deleted and the PNG file is returned.  Signal a
+`user-error', and delete FILE, when the image cannot be converted."
+  (if (member (file-name-extension file t) agent--session-image-extensions)
+      file
+    (unwind-protect
+        (agent--convert-image-to-png file)
+      (delete-file file))))
+
+(defun agent--convert-image-to-png (file)
+  "Convert the image in FILE to a new temporary PNG file and return its name.
+The conversion is made by `sips', which macOS provides.  Signal a
+`user-error' when that program is missing or fails."
+  (let ((sips (or (executable-find "sips")
+                  (user-error "No `sips' to convert the clipboard's %s image"
+                              (upcase (file-name-extension file)))))
+        (png (make-temp-file "agent-image-" nil ".png")))
+    (unless (eq 0 (call-process sips nil nil nil
+                                "-s" "format" "png" file "--out" png))
+      (delete-file png)
+      (user-error "Could not convert the image in the clipboard to PNG"))
+    png))
+
+(defun agent--insert-file-name (file)
+  "Insert the name of FILE at point, with a space between it and other text."
+  (unless (or (bolp) (memq (char-before) '(?\s ?\t)))
+    (insert " "))
+  (insert file)
+  (unless (or (eolp) (memq (char-after) '(?\s ?\t)))
+    (insert " ")))
 
 (defun agent--compose-show (buffer &optional action)
   "Show compose BUFFER and select its window.
@@ -2677,7 +2794,7 @@ Percent signs are doubled, since a header line reads them as constructs."
               (abbreviate-file-name (plist-get context :directory))
               (if account (concat " as " account) ""))
       (substitute-command-keys
-       "\\<agent-compose-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account")))))
+       "\\<agent-compose-mode-map>\\[agent-compose-send] start (with \\[universal-argument], and show it), \\[agent-compose-cancel] cancel, \\[agent-compose-attach-image] image, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] directory, \\[agent-new-session-set-account] account")))))
 
 (defun agent--backend-name (backend)
   "Return the name BACKEND goes by in text: its label, else its symbol."

@@ -1750,7 +1750,8 @@ a header line reads them as constructs."
    (concat (format "Reply to %s.  " (agent-dashboard--names sessions))
            (substitute-command-keys
             (concat "\\<agent-compose-mode-map>\\[agent-compose-send] send, "
-                    "\\[agent-compose-cancel] cancel")))))
+                    "\\[agent-compose-cancel] cancel, "
+                    "\\[agent-compose-attach-image] image")))))
 
 (defun agent-dashboard--reply-basis (session)
   "Return where SESSION stands, which a reply to it is written in answer to.

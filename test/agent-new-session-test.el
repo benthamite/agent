@@ -733,6 +733,166 @@ is looked at, and it reports the end of the turn as `idle-prompt'."
             (should (string-search "could not be put back" messages))))
         (should-not (buffer-live-p session))))))
 
+;;;; Pasting an image
+
+(defconst agent-new-session-test--png
+  (base64-decode-string
+   (concat "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGM4Y5yG"
+           "FTEMLQkA+UZZQaNAEfcAAAAASUVORK5CYII="))
+  "The bytes of a small PNG image.")
+
+(defmacro agent-new-session-test--with-clipboard (contents &rest body)
+  "Run BODY in a compose buffer, with a clipboard that holds CONTENTS.
+CONTENTS is an alist of the types the clipboard offers, as symbols, and
+the data it gives for each.  The image files BODY makes are deleted."
+  (declare (indent 1) (debug t))
+  `(let ((contents ,contents)
+         (temporary-file-directory
+          (file-name-as-directory (make-temp-file "agent-image-test-" t))))
+     (unwind-protect
+         (cl-letf (((symbol-function 'gui-get-selection)
+                    (lambda (_selection type)
+                      (if (eq type 'TARGETS)
+                          (vconcat '(TARGETS) (mapcar #'car contents))
+                        (alist-get type contents)))))
+           (with-temp-buffer
+             (agent-compose-mode)
+             ,@body))
+       (delete-directory temporary-file-directory t))))
+
+(defun agent-new-session-test--file-bytes (file)
+  "Return the contents of FILE as a string of bytes."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(ert-deftest agent-new-session-test-paste-keys-are-bound ()
+  "Pasting in a compose buffer goes through the command that sees images."
+  (with-temp-buffer
+    (agent-new-session-mode)
+    (should (eq (key-binding [remap yank]) 'agent-compose-yank))
+    (should (eq (key-binding (kbd "C-c C-y")) 'agent-compose-attach-image))))
+
+(ert-deftest agent-new-session-test-paste-attaches-an-image ()
+  "Pasting with an image alone in the clipboard saves it and names its file."
+  (agent-new-session-test--with-clipboard
+      `((image/png . ,agent-new-session-test--png)
+        (image/tiff . "not read"))
+    (insert "Look at")
+    (let ((kill-ring (list "old text")))
+      (agent-test-helper-with-messages messages
+        (agent-compose-yank)
+        (should (string-search "Attached the image" messages))))
+    (let ((file (string-trim (string-remove-prefix "Look at" (buffer-string)))))
+      (should (string-prefix-p "Look at /" (buffer-string)))
+      (should (string-suffix-p ".png" file))
+      (should (file-in-directory-p file temporary-file-directory))
+      (should (equal (agent-new-session-test--file-bytes file)
+                     agent-new-session-test--png))
+      (should (equal (file-modes file) #o600)))))
+
+(ert-deftest agent-new-session-test-file-name-is-set-off-from-the-text ()
+  "The name of an attached file has a space on each side that has text."
+  (agent-new-session-test--with-clipboard
+      `((image/jpeg . "\xff\xd8\xff bytes"))
+    (insert "beforeafter")
+    (goto-char 7)
+    (agent-compose-attach-image)
+    (should (string-match-p "\\`before /.*\\.jpg after\\'" (buffer-string)))
+    (erase-buffer)
+    (agent-compose-attach-image)
+    (should (string-match-p "\\`/.*\\.jpg\\'" (buffer-string)))))
+
+(ert-deftest agent-new-session-test-paste-with-text-is-a-plain-paste ()
+  "With text in the clipboard, alone or beside an image, pasting is `yank'."
+  (dolist (contents `(((STRING . "words"))
+                      ((STRING . "words")
+                       (image/png . ,agent-new-session-test--png))
+                      nil))
+    (agent-new-session-test--with-clipboard contents
+      (let ((kill-ring (list "killed text"))
+            (interprogram-paste-function #'ignore))
+        (setq kill-ring-yank-pointer kill-ring)
+        (agent-compose-yank)
+        (should (equal (buffer-string) "killed text"))
+        (should (eq this-command 'yank))))))
+
+(ert-deftest agent-new-session-test-attach-takes-the-image-beside-text ()
+  "The attach command takes the image whatever else the clipboard holds."
+  (agent-new-session-test--with-clipboard
+      `((STRING . "words") (image/png . ,agent-new-session-test--png))
+    (agent-compose-attach-image)
+    (should (string-suffix-p ".png" (buffer-string)))))
+
+(ert-deftest agent-new-session-test-attach-without-an-image-is-refused ()
+  "The attach command says so when the clipboard holds no image, or an empty one."
+  (dolist (contents '(((STRING . "words")) ((image/png . "")) nil))
+    (agent-new-session-test--with-clipboard contents
+      (should (equal (cadr (should-error (agent-compose-attach-image)
+                                         :type 'user-error))
+                     "The clipboard holds no image"))
+      (should (equal (buffer-string) ""))
+      (should-not (directory-files temporary-file-directory nil
+                                   "\\`agent-image-")))))
+
+(ert-deftest agent-new-session-test-other-image-is-converted-to-png ()
+  "An image that is neither PNG nor JPEG is converted, and only the PNG stays."
+  (agent-new-session-test--with-clipboard '((image/tiff . "II*\0 bytes"))
+    (let (ran)
+      (cl-letf (((symbol-function 'executable-find)
+                 (lambda (program &rest _) (concat "/bin/" program)))
+                ((symbol-function 'call-process)
+                 (lambda (program _infile _destination _display &rest arguments)
+                   (setq ran (cons program arguments))
+                   (should (equal (agent-new-session-test--file-bytes
+                                   (nth 3 arguments))
+                                  "II*\0 bytes"))
+                   0)))
+        (agent-compose-yank))
+      (let ((file (buffer-string)))
+        (should (string-suffix-p ".png" file))
+        (should (equal (seq-take ran 4) '("/bin/sips" "-s" "format" "png")))
+        (should (string-suffix-p ".tiff" (nth 4 ran)))
+        (should (equal (seq-drop ran 5) (list "--out" file)))
+        (should (equal (directory-files temporary-file-directory nil
+                                        "\\`agent-image-")
+                       (list (file-name-nondirectory file))))))))
+
+(ert-deftest agent-new-session-test-failed-conversion-leaves-nothing ()
+  "A conversion that fails, or has no program, is an error and leaves no file."
+  (dolist (case '((found . "Could not convert the image in the clipboard to PNG")
+                  (missing . "No `sips' to convert the clipboard's TIFF image")))
+    (agent-new-session-test--with-clipboard '((image/tiff . "II*\0 bytes"))
+      (cl-letf (((symbol-function 'executable-find)
+                 (lambda (program &rest _)
+                   (and (eq (car case) 'found) (concat "/bin/" program))))
+                ((symbol-function 'call-process) (lambda (&rest _) 1)))
+        (should (equal (cadr (should-error (agent-compose-attach-image)
+                                           :type 'user-error))
+                       (format-message (cdr case)))))
+      (should (equal (buffer-string) ""))
+      (should-not (directory-files temporary-file-directory nil
+                                   "\\`agent-image-")))))
+
+(ert-deftest agent-new-session-test-real-conversion-gives-a-png ()
+  "On a Mac the image is converted for real, and the result is a PNG."
+  (skip-unless (executable-find "sips"))
+  (let* ((temporary-file-directory
+          (file-name-as-directory (make-temp-file "agent-image-test-" t)))
+         (png (agent--save-image agent-new-session-test--png ".png"))
+         (tiff (make-temp-file "agent-image-" nil ".tiff")))
+    (unwind-protect
+        (progn
+          (should (eq 0 (call-process "sips" nil nil nil "-s" "format" "tiff"
+                                      png "--out" tiff)))
+          (let ((converted (agent--session-image tiff)))
+            (should-not (file-exists-p tiff))
+            (should (string-prefix-p
+                     "\x89PNG"
+                     (agent-new-session-test--file-bytes converted)))))
+      (delete-directory temporary-file-directory t))))
+
 ;;;; Out of sight
 
 (ert-deftest agent-new-session-test-out-of-sight-asks-nothing ()
