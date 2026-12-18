@@ -71,6 +71,12 @@
     font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; }
   .card .icon { flex: none; width: 18px; height: 18px; }
+  /* The effort: a stack of bars, each wider than the one below it, lit from
+     the bottom up.  It keeps its width when the effort is not known. */
+  .card .effort { flex: none; width: 14px; display: flex; gap: 1px;
+    flex-direction: column-reverse; align-items: center; }
+  .card .effort i { height: 2px; border-radius: 1px; background: #3d4754; }
+  .card .effort i.lit { background: var(--text); }
   .card .icon svg { width: 100%; height: 100%; display: block; }
   .badge { font-size: 12px; font-weight: 700; text-transform: uppercase;
     letter-spacing: .04em; padding: 4px 8px; border-radius: 8px;
@@ -724,6 +730,26 @@ function nameInProject(s) {
     ? s.name.slice(prefix.length) : s.name;
 }
 
+// How many of the five bars each effort level lights.  "none", "minimal"
+// and "ultra" are levels of some Codex models.
+const EFFORT_BARS = { none: 0, minimal: 0, low: 1, medium: 2, high: 3, xhigh: 4,
+                      max: 5, ultra: 5 };
+
+function effortBars(effort) {
+  const el = document.createElement("span");
+  el.className = "effort";
+  if (!Object.hasOwn(EFFORT_BARS, effort || "")) return el;
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", "Effort: " + effort);
+  for (let i = 0; i < 5; i++) {
+    const bar = document.createElement("i");
+    bar.style.width = 4 + 2.5 * i + "px";
+    bar.classList.toggle("lit", i < EFFORT_BARS[effort]);
+    el.append(bar);
+  }
+  return el;
+}
+
 function card(s) {
   const button = document.createElement("button");
   button.className = "card " + s.state + (s.snoozed ? " snoozed" : "");
@@ -751,7 +777,7 @@ function card(s) {
   const time = document.createElement("span");
   time.className = "age";
   time.textContent = age(s.changed);
-  details.append(meta, account, time);
+  details.append(effortBars(s.effort), meta, account, time);
   main.append(name, details);
   button.append(main);
   button.addEventListener("click", () => openSession(s));

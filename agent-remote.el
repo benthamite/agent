@@ -719,9 +719,21 @@ reply then, empty."
           :project (agent--buffer-session-name buffer)
           :backend (symbol-name (or (agent--detect-backend buffer) 'unknown))
           :account (agent--session-account-name buffer)
+          :effort (or (agent-remote--effort buffer) "")
           :state (symbol-name (agent-session-display-state buffer))
           :changed (and changed (truncate changed))
           :snoozed (if (agent-session-snoozed-p buffer) t :false))))
+
+(declare-function agent-claude--current-effort "agent-claude")
+(declare-function agent-codex-status-effort "agent-codex")
+
+(defun agent-remote--effort (buffer)
+  "Return the name of session BUFFER's reasoning effort level, or nil.
+It is nil when the level is not known yet."
+  (with-current-buffer buffer
+    (pcase (agent--detect-backend buffer)
+      ('claude-code (agent-claude--current-effort))
+      ('codex (agent-codex-status-effort)))))
 
 (defun agent-remote--output (request)
   "Return the session summary and recent output named by REQUEST.

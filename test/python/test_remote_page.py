@@ -487,6 +487,34 @@ class RemotePageTest(unittest.TestCase):
             self.assertFalse(c["badge"])
             self.assertLess(c["ageRight"], c["cardRight"])
 
+    def test_cards_show_the_effort_as_bars(self):
+        stacks = self.page.evaluate("""() => {
+          icons = { "claude-code": "<svg viewBox='0 0 1 1'></svg>" };
+          show('list-view');
+          return ["low", "medium", "high", "xhigh", "max", "ultra", "minimal", "", "odd"].map((effort) => {
+            const el = card({ ...listSessions[0], project: "p", effort });
+            $('list').append(el);
+            const box = (c) => el.querySelector(c).getBoundingClientRect();
+            const bars = [...el.querySelectorAll('.effort i')].map((b) => ({
+              lit: b.classList.contains('lit'), width: b.getBoundingClientRect().width,
+              top: b.getBoundingClientRect().top }));
+            return { effort, bars, label: el.querySelector('.effort').getAttribute('aria-label'),
+                     between: box('.icon').right < box('.effort').left &&
+                              box('.effort').right < box('.meta').left,
+                     project: box('.meta').left }; }); }""")
+        lit = {s["effort"]: [b["lit"] for b in s["bars"]] for s in stacks}
+        for effort, count in (("low", 1), ("medium", 2), ("high", 3), ("xhigh", 4),
+                              ("max", 5), ("ultra", 5), ("minimal", 0)):
+            self.assertEqual(lit[effort], [True] * count + [False] * (5 - count), effort)
+        self.assertEqual((lit[""], lit["odd"]), ([], []))
+        self.assertEqual(stacks[0]["label"], "Effort: low")
+        bars = stacks[0]["bars"]
+        for lower, upper in zip(bars, bars[1:]):
+            self.assertGreater(upper["width"], lower["width"])
+            self.assertLess(upper["top"], lower["top"])
+        self.assertTrue(all(s["between"] for s in stacks))
+        self.assertEqual(len({s["project"] for s in stacks}), 1)
+
     def test_names_have_the_whole_first_row(self):
         rows = self.page.evaluate("""() => {
           const box = (el) => el.getBoundingClientRect();

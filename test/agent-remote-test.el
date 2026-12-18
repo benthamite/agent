@@ -371,6 +371,8 @@ RESPONSE is bound to a function returning the text received so far."
                    ((symbol-function 'agent--detect-backend) (lambda (_) 'claude))
                    ((symbol-function 'agent--session-account-name)
                     (lambda (_) "personal"))
+                   ((symbol-function 'agent-remote--effort)
+                    (lambda (_) "high"))
                    ((symbol-function 'agent-session-display-state)
                     (lambda (_) 'waiting))
                    ((symbol-function 'agent-session-snoozed-p) #'ignore))
@@ -391,9 +393,29 @@ RESPONSE is bound to a function returning the text received so far."
         (should (equal (alist-get 'name session) "proj"))
         (should (equal (alist-get 'project session) "proj-dir"))
         (should (equal (alist-get 'account session) "personal"))
+        (should (equal (alist-get 'effort session) "high"))
         (should (equal (alist-get 'state session) "waiting"))
         (should (equal (alist-get 'changed session) 1000))
         (should (eq (alist-get 'snoozed session) :false))))))
+
+;; Adding a backend slot for this would change the layout of a struct with
+;; live instances, which a running Emacs refuses to reload.
+(ert-deftest agent-remote-test-effort-of-each-backend ()
+  "A session's effort is read from its backend, and is nil when unknown."
+  (require 'agent-claude)
+  (require 'agent-codex)
+  (with-temp-buffer
+    (let ((backend 'claude-code))
+      (cl-letf (((symbol-function 'agent--detect-backend)
+                 (lambda (_) backend)))
+        (should-not (agent-remote--effort (current-buffer)))
+        (setq-local agent-claude--status-data '(:effort (:level "xhigh")))
+        (should (equal (agent-remote--effort (current-buffer)) "xhigh"))
+        (setq backend 'codex)
+        (setq-local codex-reasoning-effort "ultra")
+        (should (equal (agent-remote--effort (current-buffer)) "ultra"))
+        (setq backend 'other)
+        (should-not (agent-remote--effort (current-buffer)))))))
 
 (ert-deftest agent-remote-test-output-drops-trailing-blank-lines ()
   "The output endpoint returns the buffer tail without screen padding."
