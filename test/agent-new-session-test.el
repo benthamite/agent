@@ -888,6 +888,7 @@ the data it gives for each.  The image files BODY makes are deleted."
                                       png "--out" tiff)))
           (let ((converted (agent--session-image tiff)))
             (should-not (file-exists-p tiff))
+            (should (equal (file-modes converted) #o600))
             (should (string-prefix-p
                      "\x89PNG"
                      (agent-new-session-test--file-bytes converted)))))

@@ -2588,8 +2588,9 @@ PNG with `sips', FILE is deleted and the PNG file is returned.  Signal a
 
 (defun agent--convert-image-to-png (file)
   "Convert the image in FILE to a new temporary PNG file and return its name.
-The conversion is made by `sips', which macOS provides.  Signal a
-`user-error' when that program is missing or fails."
+The conversion is made by `sips', which macOS provides, and the PNG file
+is one only this user can read, whatever `sips' made of its permissions.
+Signal a `user-error' when that program is missing or fails."
   (let ((sips (or (executable-find "sips")
                   (user-error "No `sips' to convert the clipboard's %s image"
                               (upcase (file-name-extension file)))))
@@ -2598,6 +2599,7 @@ The conversion is made by `sips', which macOS provides.  Signal a
                                 "-s" "format" "png" file "--out" png))
       (delete-file png)
       (user-error "Could not convert the image in the clipboard to PNG"))
+    (set-file-modes png #o600)
     png))
 
 (defun agent--insert-file-name (file)
