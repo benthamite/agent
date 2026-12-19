@@ -380,7 +380,7 @@ class RemotePageTest(unittest.TestCase):
           b.hidden = false;
           b.innerHTML = '<svg viewBox="0 0 24 24"></svg>';
           showSessionTrouble('Offline'); }""")
-        for width in (390, 360, 320):
+        for width, least in ((390, 44), (360, 44), (320, 36)):
             self.page.set_viewport_size({"width": width, "height": 780})
             with self.subTest(width):
                 boxes = self.page.evaluate("""() => Object.fromEntries(
@@ -390,16 +390,18 @@ class RemotePageTest(unittest.TestCase):
                     return [id, { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
                                   width: r.width, height: r.height }]; }))""")
                 back = boxes["back"]
-                self.assertEqual((back["left"], back["top"]), (0, 0))
-                self.assertGreaterEqual(min(back["width"], back["height"]), 56)
-                tools = ["previous-prompt", "next-prompt", "new", "restart", "exit", "notify"]
-                for row in (["back", "session-title", "session-status"], tools):
+                self.assertEqual(back["left"], 0)
+                self.assertGreaterEqual(back["width"], 56)
+                tools = ["back", "previous-prompt", "next-prompt", "new", "restart", "exit", "notify"]
+                for row in (["session-title", "session-status"], tools):
                     for one, other in zip(row, row[1:]):
                         self.assertLessEqual(boxes[one]["right"], boxes[other]["left"] + 0.5)
                     self.assertLessEqual(boxes[row[-1]]["right"], width + 0.5)
                 for tool in tools:
-                    self.assertGreaterEqual(boxes[tool]["top"], back["bottom"])
-                    self.assertGreaterEqual(min(boxes[tool]["width"], boxes[tool]["height"]), 44)
+                    self.assertGreaterEqual(boxes[tool]["top"],
+                                            boxes["session-title"]["bottom"])
+                    self.assertGreaterEqual(boxes[tool]["width"], least)
+                    self.assertGreaterEqual(boxes[tool]["height"], 44)
 
     def test_back_button_returns_to_the_list(self):
         self.page.click("#back")
@@ -460,7 +462,7 @@ class RemotePageTest(unittest.TestCase):
         names = self.page.evaluate("""() => ["Opus 5.5", "Fable 5.2 (1M context)",
           "gpt-6.2-sol", "", null].map((model) =>
             summary({ ...listSessions[0], model }).querySelector('.model').textContent)""")
-        self.assertEqual(names, ["Opus", "Fable", "6.2-sol", "", ""])
+        self.assertEqual(names, ["Opus", "Fable", "6.2-sol", "claude", "claude"])
 
     def long_press(self, selector):
         box = self.page.locator(selector).first.bounding_box()
@@ -641,8 +643,6 @@ class RemotePageTest(unittest.TestCase):
     def test_cards_put_project_left_and_account_and_time_right(self):
         cards = self.page.evaluate("""() => {
           const now = Date.now() / 1000;
-          icons = { "claude-code": "<svg viewBox='0 0 1 1'></svg>",
-                    "codex": "<svg viewBox='0 0 2 1'></svg>" };
           show('list-view');
           listSessions = [["p:fix", "p", "a", 5], ["p:x:y", "p", "long ".repeat(40), 59 * 60 + 5],
                           ["p", "p", "bb", 864060], ["q:z", "q".repeat(90), "ccc", 365 * 86400 + 60],
@@ -658,8 +658,8 @@ class RemotePageTest(unittest.TestCase):
             return { name: part('.name').textContent, project: part('.meta').textContent,
                      account: part('.account').textContent, age: part('.age').textContent,
                      left: box('.meta').left, nameLeft: box('.name').left,
-                     iconLeft: box('.icon').left, iconRight: box('.icon').right,
-                     below: box('.icon').top >= box('.name').bottom, accountRight: box('.account').right,
+                     modelLeft: box('.model').left, modelRight: box('.model').right,
+                     below: box('.model').top >= box('.name').bottom, accountRight: box('.account').right,
                      ageRight: box('.age').right, cardRight: el.getBoundingClientRect().right,
                      apart: box('.meta').right <= box('.account').left &&
                             box('.account').right <= box('.age').left,
@@ -668,19 +668,18 @@ class RemotePageTest(unittest.TestCase):
         self.assertEqual([c["age"] for c in cards], ["5s", "59m", "10d", "365d", ""])
         self.assertEqual(cards[0]["account"], "a")
         self.assertEqual(cards[0]["project"], "p")
-        for edge in ("iconLeft", "left", "accountRight", "ageRight"):
+        for edge in ("modelLeft", "left", "accountRight", "ageRight"):
             self.assertEqual(len({c[edge] for c in cards}), 1, edge)
         for c in cards:
             self.assertTrue(c["apart"])
             self.assertTrue(c["below"])
-            self.assertEqual(c["iconLeft"], c["nameLeft"])
-            self.assertLess(c["iconRight"], c["left"])
+            self.assertEqual(c["modelLeft"], c["nameLeft"])
+            self.assertLess(c["modelRight"], c["left"])
             self.assertFalse(c["badge"])
             self.assertLess(c["ageRight"], c["cardRight"])
 
     def test_cards_show_the_effort_as_bars(self):
         stacks = self.page.evaluate("""() => {
-          icons = { "claude-code": "<svg viewBox='0 0 1 1'></svg>" };
           show('list-view');
           return ["low", "medium", "high", "xhigh", "max", "ultra", "minimal", "", "odd"].map((effort) => {
             const el = card({ ...listSessions[0], project: "p", effort });
@@ -690,7 +689,7 @@ class RemotePageTest(unittest.TestCase):
               lit: b.classList.contains('lit'), left: b.getBoundingClientRect().left, width: b.getBoundingClientRect().width,
               top: b.getBoundingClientRect().top }));
             return { effort, bars, label: el.querySelector('.effort').getAttribute('aria-label'),
-                     between: box('.icon').right < box('.effort').left &&
+                     between: box('.model').right < box('.effort').left &&
                               box('.effort').right < box('.meta').left,
                      project: box('.meta').left }; }); }""")
         lit = {s["effort"]: [b["lit"] for b in s["bars"]] for s in stacks}

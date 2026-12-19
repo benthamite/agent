@@ -72,7 +72,6 @@
   .summary .age { flex: none; min-width: 4.5ch; text-align: right;
     font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; }
-  .summary .icon { flex: none; width: 18px; height: 18px; }
   /* The effort: a stack of bars lit from the bottom up.  They share their left
      edge and sweep out to the right, like a rev counter.  The stack keeps its
      width when the effort is not known. */
@@ -94,7 +93,6 @@
   .summary .fast { flex: none; width: 10px; height: 14px; color: #3d4754; }
   .summary .fast.on { color: #ffd43b; }
   .summary .fast svg { width: 100%; height: 100%; display: block; }
-  .summary .icon svg { width: 100%; height: 100%; display: block; }
   .empty { color: var(--muted); text-align: center; margin-top: 40px; }
   /* Scroll anchoring would double the correction loadOlder makes. */
   #output { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none;
@@ -212,15 +210,12 @@
   .send { height: 44px; padding: 0 18px; border-radius: 12px;
     background: var(--accent); color: #fff; font-weight: 600; }
   .send:disabled { opacity: .5; }
-  /* An open session is headed by one panel: a title bar with the way back,
-     and a toolbar.  The line under it has the color of the state. */
+  /* An open session is headed by one panel: a title bar, and a toolbar
+     that starts with the way back.  The line under it has the color of the state. */
   #session-head { flex-direction: column; align-items: stretch; gap: 0;
     padding: 0; border-bottom: 3px solid var(--state); }
-  .title-bar { display: flex; align-items: center; min-height: 60px;
-    padding-right: 14px; }
-  #back { flex: 0 0 56px; align-self: stretch; display: flex; align-items: center;
-    justify-content: center; background: none; }
-  #back svg { width: 26px; height: 26px; display: block; }
+  .title-bar { display: flex; align-items: center; min-height: 56px;
+    padding: 0 14px; }
   #session-title { flex: 1; min-width: 0; display: flex; align-self: stretch;
     align-items: center; padding: 0; background: none; text-align: left; }
   /* Shows that a tap on the title opens the settings. */
@@ -233,11 +228,14 @@
     display: flex; align-items: center; justify-content: center;
     background: none; font-size: 14px; }
   .toolbar button[hidden] { display: none; }
-  .toolbar button:active, #back:active { background: var(--panel-2); }
+  .toolbar #back { flex: 0 0 56px; border-right: 1px solid var(--line); }
+  .toolbar #back svg { width: 26px; height: 26px; }
+  .toolbar button:active { background: var(--panel-2); }
   .toolbar .danger { color: var(--error); }
   .toolbar .bell.on { color: var(--accent); }
   .toolbar svg { width: 20px; height: 20px; display: block; }
   .toolbar .jump:disabled { opacity: .4; }
+  @media (max-width: 350px) { .toolbar button { min-width: 36px; padding: 0 4px; } }
   .toggle { background: var(--panel-2); border-radius: 10px; padding: 8px 9px;
     font-size: 13px; }
   .toggle.bell { display: flex; align-items: center; justify-content: center; }
@@ -365,13 +363,13 @@
 <section id="session-view" class="view">
   <header id="session-head">
     <div class="title-bar">
-      <button id="back" aria-label="Back to the sessions" title="Back to the sessions"><svg
-        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-        stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
       <button id="session-title" aria-haspopup="dialog" title="Model, effort and fast mode"></button>
       <span id="session-status" class="status"></span>
     </div>
     <div class="toolbar">
+      <button id="back" aria-label="Back to the sessions" title="Back to the sessions"><svg
+        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
       <button class="jump" id="previous-prompt" aria-label="Previous prompt" title="Previous prompt"><svg
         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
         stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
@@ -694,8 +692,7 @@ function reloadIfOutdated(version) {
 }
 
 // Each backend's icon, as SVG source from Emacs, keyed by backend name.
-// A session whose backend has none, or whose icons failed to load, shows
-// the backend's name instead.
+// The new-session sheet shows them; a backend without one goes by its name.
 let icons = {};
 
 async function loadIcons() {
@@ -865,8 +862,8 @@ function stateClasses(s) {
   return (s.state || "unknown") + (s.snoozed ? " snoozed" : "");
 }
 
-// A model's name without what its icon already says or a card has no room
-// for: "Opus" for "Opus 5.5", and "6.2-Sol" for "gpt-6.2-sol".
+// As much of a model's name as tells it apart on a card: "Opus" for
+// "Opus 5.5", and "6.2-sol" for "gpt-6.2-sol".
 function shortModel(name) {
   return (name || "").replace(/^gpt-/i, "").replace(/^([A-Z][a-z]+) [\d.]+.*$/, "$1");
 }
@@ -881,17 +878,9 @@ function summary(s) {
   name.append(nameInProject(s));
   const details = document.createElement("div");
   details.className = "details";
-  const icon = icons[s.backend];
-  if (icon) {
-    const mark = document.createElement("span");
-    mark.className = "icon";
-    mark.innerHTML = icon;
-    details.append(mark);
-  }
   const meta = document.createElement("div");
   meta.className = "meta";
-  meta.textContent = [icon ? "" : s.backend, s.project]
-    .filter(Boolean).join(" · ");
+  meta.textContent = s.project || "";
   meta.style.color = projectColor(s.project || "");
   const account = document.createElement("span");
   account.className = "account";
@@ -901,7 +890,8 @@ function summary(s) {
   time.textContent = age(s.prompted);
   const model = document.createElement("span");
   model.className = "model";
-  model.textContent = shortModel(s.model);
+  // Until the model is known, the backend at least tells whose it is.
+  model.textContent = shortModel(s.model) || (s.backend || "").replace("-code", "");
   details.append(model, effortBars(s.effort), fastMark(s.fast), meta, account, time);
   el.append(name, details);
   return el;
