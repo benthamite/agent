@@ -199,7 +199,7 @@ command.")
   ;; New slots go last: a running Emacs that reloads this file keeps its
   ;; registered backends, and earlier slots must stay where they were.
   icon-svg interrupt turn-end-background-p step-effort resumable-p
-  models efforts start-defaults)
+  models efforts)
 
 (defvar agent-backends nil
   "Alist of registered AI backends.
@@ -301,13 +301,8 @@ names of the models to offer, and `:efforts' a function of a model's
 name, or nil for the model a session gets when none is named, that
 returns that model's effort levels, lowest first.  The compose buffer of
 `agent-new-session' offers them.
-
-The optional `:start-defaults' key says what such a session gets when it
-is not given a model or an effort.  It is a function of an account's
-name, which may be nil, a directory, and the name of the model the
-session is given, or nil for none.  It returns a plist of `:model' and
-`:effort', each a string, or nil where the backend cannot tell.  The
-compose buffer of `agent-new-session' shows them.
+What such a session gets when it is given neither is said by a method of
+`agent-backend-start-defaults'.
 
 Multi-account backends provide the optional account keys read by
 `agent-account': `:account-env-var' (environment variable naming
@@ -2913,20 +2908,29 @@ whose accounts have none selected."
 (defun agent--new-session-effective-settings (context)
   "Return the model and effort a session in CONTEXT will start with.
 A plist of `:model' and `:effort'.  What CONTEXT does not set is what the
-backend says its CLI is set up to use, with its `:start-defaults', or nil
-when it does not say."
+backend says its CLI is set up to use, with
+`agent-backend-start-defaults', or nil when it does not say."
   (let* ((backend (plist-get context :backend))
          (model (plist-get context :model))
          (effort (plist-get context :effort))
-         (function (agent-backend-start-defaults (agent-backend backend)))
-         (defaults (and function
-                        (not (and model effort))
-                        (funcall function
-                                 (agent--new-session-settings-account context)
-                                 (plist-get context :directory)
-                                 model))))
+         (defaults (unless (and model effort)
+                     (agent-backend-start-defaults
+                      backend
+                      (agent--new-session-settings-account context)
+                      (plist-get context :directory)
+                      model))))
     (list :model (or model (plist-get defaults :model))
           :effort (or effort (plist-get defaults :effort)))))
+
+(cl-defgeneric agent-backend-start-defaults (_backend _account _directory _model)
+  "Return the model and effort a session gets when it is not given them.
+The session is one of BACKEND, a backend's name, under ACCOUNT, a name
+or nil, in DIRECTORY, and is given MODEL, a name or nil for none.  The
+value is a plist of `:model' and `:effort', each a string, or nil where
+the backend cannot tell, which is what a backend with no method says.
+This is a generic function and no slot of `agent-backend', since a
+running Emacs cannot load a struct whose slots have changed."
+  nil)
 
 (defun agent--new-session-settings-account (context)
   "Return the account whose settings a session in CONTEXT would read, or nil.

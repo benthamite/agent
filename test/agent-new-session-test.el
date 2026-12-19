@@ -288,11 +288,12 @@ model chosen in the buffer.  A percent sign is doubled."
      'one "One"
      :accounts '(("a" :home "~/a" :pool "p") ("b" :home "~/b" :pool "p"))
      :models (lambda () '("alpha" "beta"))
-     :efforts #'agent-new-session-test--efforts
-     :start-defaults (lambda (account _directory model)
-                       (list :model (or model (concat "m%" account))
-                             :effort (if model "low" "high"))))
-    (cl-letf (((symbol-function 'agent-account-current) (lambda (_) "p")))
+     :efforts #'agent-new-session-test--efforts)
+    (cl-letf (((symbol-function 'agent-account-current) (lambda (_) "p"))
+              ((symbol-function 'agent-backend-start-defaults)
+               (lambda (_backend account _directory model)
+                 (list :model (or model (concat "m%" account))
+                       :effort (if model "low" "high")))))
       (with-temp-buffer
         (agent-new-session)
         (should (string-search

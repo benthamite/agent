@@ -265,7 +265,6 @@ Source: lobehub/lobe-icons (MIT).")
   :step-effort #'agent-claude--step-effort
   :models #'agent-claude--models
   :efforts #'agent-claude--efforts
-  :start-defaults #'agent-claude--start-defaults
   :prepare-fork #'agent-claude--prepare-fork
   :resumable-p #'agent-claude--resumable-p
   :resume #'claude-code-resume)
@@ -1519,8 +1518,9 @@ still be typed where the models are offered."
 They are the levels the CLI's `--effort' takes, whatever the model."
   agent-claude-effort-levels)
 
-(defun agent-claude--start-defaults (account directory model)
-  "Return the model and effort a session starts with, as `:start-defaults'.
+(cl-defmethod agent-backend-start-defaults ((_backend (eql 'claude-code))
+                                            account directory model)
+  "Return the model and effort a session starts with when given neither.
 The session runs under ACCOUNT in DIRECTORY and is given MODEL, or nil
 for none.  The CLI takes them from the environment, else from the
 settings files of `agent-claude--settings-in-force'.  An effort is saved
