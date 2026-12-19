@@ -129,7 +129,7 @@ Leave the compose buffer current, as the command does."
   (should (commandp 'agent-start-new-session)))
 
 (ert-deftest agent-new-session-test-opens-a-buffer-and-asks-nothing ()
-  "The command shows an empty buffer whose header gives only the keys."
+  "The command shows an empty buffer whose header starts with the settings."
   (agent-new-session-test--with-backends
     (with-temp-buffer
       (agent-new-session)
@@ -140,7 +140,8 @@ Leave the compose buffer current, as the command does."
       (should (equal agent--new-session-context
                      '(:backend one :directory "~/repo/project/"
                                 :selection nil :model nil :effort nil)))
-      (should (string-prefix-p "C-c C-c start" header-line-format))
+      (should (string-prefix-p "backend: One (s-b), dir: project (s-d)"
+                               header-line-format))
       (should-not agent-new-session-test--started))))
 
 (ert-deftest agent-new-session-test-buffer-says-what-its-session-is-like ()
@@ -190,13 +191,13 @@ Leave the compose buffer current, as the command does."
         (should (eq (window-in-direction 'below) origin))))))
 
 (defconst agent-new-session-test--keys
-  '(("C-c C-c" . agent-compose-send)
-    ("C-c C-k" . agent-compose-cancel)
-    ("C-c C-b" . agent-new-session-next-backend)
-    ("C-c C-d" . agent-new-session-set-directory)
-    ("C-c C-a" . agent-new-session-set-account)
-    ("C-c C-o" . agent-new-session-set-model)
-    ("C-c C-e" . agent-new-session-set-effort))
+  '(("s-c" . agent-compose-send)
+    ("s-k" . agent-compose-cancel)
+    ("s-b" . agent-new-session-next-backend)
+    ("s-d" . agent-new-session-set-directory)
+    ("s-a" . agent-new-session-set-account)
+    ("s-o" . agent-new-session-set-model)
+    ("s-e" . agent-new-session-set-effort))
   "The keys of the buffer a new session's prompt is written in.")
 
 (ert-deftest agent-new-session-test-keys ()
@@ -216,7 +217,8 @@ turned on, so the keys are looked up in the keymap that binds them."
            (let ((map (copy-keymap agent-new-session-mode-map)))
              (set-keymap-parent map nil)
              map)))
-      (let ((header (agent--new-session-header)))
+      (let ((header (agent--new-session-header
+                     (agent--new-session-default-context))))
         (should-not (string-search "M-x" header))
         (dolist (binding agent-new-session-test--keys)
           (should (string-search (car binding) header)))))))
@@ -258,12 +260,48 @@ turned on, so the keys are looked up in the keymap that binds them."
 
 ;;;; Model and effort
 
-(ert-deftest agent-new-session-test-header-fits-an-ordinary-window ()
-  "The header with every key is no wider than 140 columns."
+(ert-deftest agent-new-session-test-header-shows-the-values ()
+  "The header gives each value before its key, and follows every change."
   (agent-new-session-test--with-backends
     (with-temp-buffer
       (agent-new-session)
-      (should (<= (length header-line-format) 140)))))
+      (should (equal (substring-no-properties header-line-format)
+                     (concat "backend: One (s-b), dir: project (s-d), "
+                             "account: none (s-a), model: default (s-o), "
+                             "effort: default (s-e), "
+                             "start (s-c, C-u shows it), cancel (s-k), "
+                             "image (s-y)")))
+      (agent-new-session-set-model "beta")
+      (agent-new-session-set-effort "high")
+      (should (string-search "model: beta (s-o), effort: high (s-e)"
+                             header-line-format))
+      (agent-new-session-next-backend)
+      (should (string-search "backend: Two (s-b)" header-line-format))
+      (should (string-search "model: default (s-o)" header-line-format)))))
+
+(ert-deftest agent-new-session-test-header-shows-the-defaults-in-force ()
+  "A setting not chosen is shown as what the backend says it will be.
+The backend is asked about the first member of a pool, and about the
+model chosen in the buffer.  A percent sign is doubled."
+  (agent-new-session-test--with-backends
+    (agent-new-session-test--register
+     'one "One"
+     :accounts '(("a" :home "~/a" :pool "p") ("b" :home "~/b" :pool "p"))
+     :models (lambda () '("alpha" "beta"))
+     :efforts #'agent-new-session-test--efforts
+     :start-defaults (lambda (account _directory model)
+                       (list :model (or model (concat "m%" account))
+                             :effort (if model "low" "high"))))
+    (cl-letf (((symbol-function 'agent-account-current) (lambda (_) "p")))
+      (with-temp-buffer
+        (agent-new-session)
+        (should (string-search
+                 "account: p (s-a), model: m%%a (s-o), effort: high (s-e)"
+                 header-line-format))
+        (agent-new-session-set-model "beta")
+        (should (string-search "model: beta (s-o), effort: low (s-e)"
+                               header-line-format))
+        (should-not (plist-get agent--new-session-context :effort))))))
 
 (ert-deftest agent-new-session-test-model-and-effort-reach-the-backend ()
   "A model and an effort set in the buffer are what the session starts with."
@@ -925,7 +963,7 @@ the data it gives for each.  The image files BODY makes are deleted."
   (with-temp-buffer
     (agent-new-session-mode)
     (should (eq (key-binding [remap yank]) 'agent-compose-yank))
-    (should (eq (key-binding (kbd "C-c C-y")) 'agent-compose-attach-image))))
+    (should (eq (key-binding (kbd "s-y")) 'agent-compose-attach-image))))
 
 (ert-deftest agent-new-session-test-paste-attaches-an-image ()
   "Pasting with an image alone in the clipboard saves it and names its file."

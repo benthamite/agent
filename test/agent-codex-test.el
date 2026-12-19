@@ -2488,4 +2488,21 @@ session that never restarts would otherwise keep every one of them."
                      (("work" :home 1)) (("work" :home "~/work" :pool 1))))
       (should-not (widget-apply type :match value)))))
 
+(ert-deftest agent-codex-test-start-defaults-are-the-accounts ()
+  "The defaults are the account's config, behind the options of codex.el."
+  (let* ((home (make-temp-file "agent-codex-defaults-" t))
+         (agent-codex-accounts `(("work" . ,home)))
+         (codex-model nil)
+         (codex-reasoning-effort nil))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "config.toml" home)
+            (insert "model = \"gpt-x\"\nmodel_reasoning_effort = \"medium\"\n"))
+          (should (equal (agent-codex--start-defaults "work" "~/" nil)
+                         '(:model "gpt-x" :effort "medium")))
+          (let ((codex-reasoning-effort "low"))
+            (should (equal (agent-codex--start-defaults "work" "~/" "gpt-y")
+                           '(:model "gpt-y" :effort "low")))))
+      (delete-directory home t))))
+
 ;;; agent-codex-test.el ends here

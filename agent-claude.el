@@ -265,6 +265,7 @@ Source: lobehub/lobe-icons (MIT).")
   :step-effort #'agent-claude--step-effort
   :models #'agent-claude--models
   :efforts #'agent-claude--efforts
+  :start-defaults #'agent-claude--start-defaults
   :prepare-fork #'agent-claude--prepare-fork
   :resumable-p #'agent-claude--resumable-p
   :resume #'claude-code-resume)
@@ -1517,6 +1518,71 @@ still be typed where the models are offered."
   "Return Claude Code's effort levels, lowest first, as `:efforts'.
 They are the levels the CLI's `--effort' takes, whatever the model."
   agent-claude-effort-levels)
+
+(defun agent-claude--start-defaults (account directory model)
+  "Return the model and effort a session starts with, as `:start-defaults'.
+The session runs under ACCOUNT in DIRECTORY and is given MODEL, or nil
+for none.  The CLI takes them from the environment, else from the
+settings files of `agent-claude--settings-in-force'.  An effort is saved
+for each model; the `effortLevel' of the user's own settings is left out,
+since the CLI ignores it for its current models."
+  (let* ((files (agent-claude--settings-in-force account directory))
+         (model (or model
+                    (getenv "ANTHROPIC_MODEL")
+                    (seq-some (lambda (settings) (gethash "model" settings))
+                              files))))
+    (list :model model
+          :effort (or (getenv "CLAUDE_CODE_EFFORT_LEVEL")
+                      (agent-claude--saved-effort files model)))))
+
+(defun agent-claude--settings-in-force (account directory)
+  "Return the settings a session of ACCOUNT in DIRECTORY reads.
+A list of hash tables, the one that takes precedence first: the
+project's local settings, its shared ones and the account's, without
+those that do not exist.  Each has the key `:user' set when it is the
+account's."
+  (let ((home (or (agent-claude--account-config-dir account) "~/.claude/")))
+    (delq nil
+          (mapcar
+           (pcase-lambda (`(,file . ,user))
+             (when-let* ((settings (agent-claude-cli-read-claude-json file)))
+               (puthash :user user settings)
+               settings))
+           `((,(expand-file-name ".claude/settings.local.json" directory))
+             (,(expand-file-name ".claude/settings.json" directory))
+             (,(expand-file-name "settings.json" home) . t))))))
+
+(defun agent-claude--saved-effort (files model)
+  "Return the effort the settings FILES give MODEL, or nil.
+FILES is as `agent-claude--settings-in-force' returns it.  The first file
+decides that has an effort for MODEL or, in a project, for any model."
+  (seq-some
+   (lambda (settings)
+     (or (and model (agent-claude--model-effort settings model))
+         (and (not (gethash :user settings))
+              (gethash "effortLevel" settings))))
+   files))
+
+(defun agent-claude--model-effort (settings model)
+  "Return the effort SETTINGS save for MODEL, or nil.
+SETTINGS keep efforts under models' canonical names, such as
+\"claude-opus-5-5\".  MODEL is such a name, perhaps with a date or a
+context-window suffix, or an alias such as \"opus\", which stands for the
+latest model of its kind among those saved."
+  (when-let* ((saved (gethash "modelSettings" settings))
+              (name (replace-regexp-in-string
+                     "\\(?:-[0-9]\\{8\\}\\)?\\(?:\\[.*\\]\\)?\\'" "" model))
+              (key (if (gethash name saved)
+                       name
+                     (car (sort (seq-filter
+                                 (lambda (key)
+                                   (string-match-p
+                                    (format "\\`claude-%s-[0-9]"
+                                            (regexp-quote name))
+                                    key))
+                                 (hash-table-keys saved))
+                                (lambda (a b) (string-version-lessp b a)))))))
+    (gethash "effortLevel" (gethash key saved))))
 
 (defvar-local agent-claude--requested-effort nil
   "The last effort level stepped to, or nil.

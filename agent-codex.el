@@ -195,6 +195,7 @@ Source: SVG Repo (CC0).")
   :step-effort #'agent-codex--step-effort
   :models #'agent-codex--models
   :efforts #'agent-codex--efforts
+  :start-defaults #'agent-codex--start-defaults
   :resume #'codex-resume)
 
 ;;;; Functions
@@ -683,6 +684,16 @@ lists.  Signal a `user-error' for a model the catalogue does not hold."
       (user-error "Codex's catalogue has no model named `%s'" name))
     (mapcar (lambda (level) (alist-get 'effort level))
             (alist-get 'supported_reasoning_levels entry))))
+
+(defun agent-codex--start-defaults (account _directory model)
+  "Return the model and effort a session starts with, as `:start-defaults'.
+The session runs under ACCOUNT and is given MODEL, or nil for none.  The
+options of codex.el come before the account's config."
+  (list :model (or model
+                   codex-model
+                   (agent-codex--read-config-model account))
+        :effort (or codex-reasoning-effort
+                    (agent-codex--read-config-effort account))))
 
 (defun agent-codex--catalogue ()
   "Return Codex's model catalogue, read at most once an hour.

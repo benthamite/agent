@@ -1649,7 +1649,7 @@ buffers the test made are killed."
         (agent-dashboard-reply)
         (should (derived-mode-p 'agent-dashboard-reply-mode))
         (should (string-search "Reply to alpha" header-line-format))
-        (should (eq (key-binding (kbd "C-c C-c")) 'agent-compose-send))
+        (should (eq (key-binding (kbd "s-c")) 'agent-compose-send))
         (insert "  Take the first.  \n")
         (let ((reply (current-buffer)))
           (agent-test-helper-with-messages messages

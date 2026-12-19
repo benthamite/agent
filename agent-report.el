@@ -65,8 +65,8 @@ only the Lisp files.  Its commit goes into every report.")
 ;; only the first time: loading the package again in a running Emacs, as
 ;; an update does, would otherwise leave the keymap with the keys of the
 ;; old code.  Keys the user bound in the keymap stay.
-(keymap-set agent-report-mode-map "C-c C-c" #'agent-report-send)
-(keymap-set agent-report-mode-map "C-c C-k" #'agent-report-cancel)
+(keymap-set agent-report-mode-map "s-c" #'agent-report-send)
+(keymap-set agent-report-mode-map "s-k" #'agent-report-cancel)
 
 (define-derived-mode agent-report-mode text-mode "Agent-Report"
   "Mode for describing a bug or feature idea for `agent-report'."

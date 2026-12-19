@@ -4045,4 +4045,38 @@ BINDINGS is (ROOT CANONICAL HOME...); each is bound to a directory."
                      (("work" :home 1)) (("work" :home "~/work" :pool 1))))
       (should-not (widget-apply type :match value)))))
 
+(ert-deftest agent-claude-test-start-defaults-are-those-in-force ()
+  "The defaults are the account's, with its effort for the model at hand.
+The account's `effortLevel' counts for nothing, as in the CLI, and a
+project's settings come before the account's."
+  (let* ((root (make-temp-file "agent-claude-defaults-" t))
+         (home (expand-file-name "home/" root))
+         (project (expand-file-name "project/" root))
+         (agent-claude-accounts `(("work" . ,home)))
+         (process-environment
+          (append '("ANTHROPIC_MODEL" "CLAUDE_CODE_EFFORT_LEVEL")
+                  process-environment)))
+    (cl-flet ((defaults (model)
+                (agent-claude--start-defaults "work" project model)))
+      (unwind-protect
+          (progn
+            (make-directory home t)
+            (make-directory (expand-file-name ".claude/" project) t)
+            (should (equal (defaults nil) '(:model nil :effort nil)))
+            (with-temp-file (expand-file-name "settings.json" home)
+              (insert "{\"model\":\"opus\",\"effortLevel\":\"max\","
+                      "\"modelSettings\":{"
+                      "\"claude-opus-4-7\":{\"effortLevel\":\"xhigh\"},"
+                      "\"claude-opus-5-5\":{\"effortLevel\":\"medium\"},"
+                      "\"claude-fable-5-2\":{\"effortLevel\":\"high\"}}}"))
+            (should (equal (defaults nil) '(:model "opus" :effort "medium")))
+            (should (equal (defaults "fable") '(:model "fable" :effort "high")))
+            (should (equal (plist-get (defaults "claude-opus-4-7[1m]") :effort)
+                           "xhigh"))
+            (should-not (plist-get (defaults "haiku") :effort))
+            (with-temp-file (expand-file-name ".claude/settings.json" project)
+              (insert "{\"model\":\"sonnet\",\"effortLevel\":\"low\"}"))
+            (should (equal (defaults nil) '(:model "sonnet" :effort "low"))))
+        (delete-directory root t)))))
+
 ;;; agent-claude-test.el ends here

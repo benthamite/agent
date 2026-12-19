@@ -199,7 +199,7 @@ command.")
   ;; New slots go last: a running Emacs that reloads this file keeps its
   ;; registered backends, and earlier slots must stay where they were.
   icon-svg interrupt turn-end-background-p step-effort resumable-p
-  models efforts)
+  models efforts start-defaults)
 
 (defvar agent-backends nil
   "Alist of registered AI backends.
@@ -301,6 +301,13 @@ names of the models to offer, and `:efforts' a function of a model's
 name, or nil for the model a session gets when none is named, that
 returns that model's effort levels, lowest first.  The compose buffer of
 `agent-new-session' offers them.
+
+The optional `:start-defaults' key says what such a session gets when it
+is not given a model or an effort.  It is a function of an account's
+name, which may be nil, a directory, and the name of the model the
+session is given, or nil for none.  It returns a plist of `:model' and
+`:effort', each a string, or nil where the backend cannot tell.  The
+compose buffer of `agent-new-session' shows them.
 
 Multi-account backends provide the optional account keys read by
 `agent-account': `:account-env-var' (environment variable naming
@@ -2474,9 +2481,9 @@ a layout of their own, such as the dashboard, sets it.")
 ;; only the first time: loading the package again in a running Emacs, as
 ;; an update does, would otherwise leave the keymap with the keys of the
 ;; old code.  Keys the user bound in the keymap stay.
-(keymap-set agent-compose-mode-map "C-c C-c" #'agent-compose-send)
-(keymap-set agent-compose-mode-map "C-c C-k" #'agent-compose-cancel)
-(keymap-set agent-compose-mode-map "C-c C-y" #'agent-compose-attach-image)
+(keymap-set agent-compose-mode-map "s-c" #'agent-compose-send)
+(keymap-set agent-compose-mode-map "s-k" #'agent-compose-cancel)
+(keymap-set agent-compose-mode-map "s-y" #'agent-compose-attach-image)
 (keymap-set agent-compose-mode-map "<remap> <yank>" #'agent-compose-yank)
 
 (defconst agent--clipboard-image-types
@@ -2710,22 +2717,21 @@ back in a compose buffer.")
 
 ;; Set outside the `defvar-keymap' for the reason given at
 ;; `agent-compose-mode-map'.
-(keymap-set agent-new-session-mode-map "C-c C-b"
+(keymap-set agent-new-session-mode-map "s-b"
             #'agent-new-session-next-backend)
-(keymap-set agent-new-session-mode-map "C-c C-d"
+(keymap-set agent-new-session-mode-map "s-d"
             #'agent-new-session-set-directory)
-(keymap-set agent-new-session-mode-map "C-c C-a"
+(keymap-set agent-new-session-mode-map "s-a"
             #'agent-new-session-set-account)
-(keymap-set agent-new-session-mode-map "C-c C-o"
+(keymap-set agent-new-session-mode-map "s-o"
             #'agent-new-session-set-model)
-(keymap-set agent-new-session-mode-map "C-c C-e"
+(keymap-set agent-new-session-mode-map "s-e"
             #'agent-new-session-set-effort)
 
 (define-derived-mode agent-new-session-mode agent-compose-mode "Agent-New"
   "Mode for writing the first prompt of a new session.
 See `agent-new-session', which opens the buffer."
-  (setq agent--compose-send-function #'agent--new-session-send
-        header-line-format (agent--new-session-header)))
+  (setq agent--compose-send-function #'agent--new-session-send))
 
 ;;;###autoload
 (defun agent-new-session ()
@@ -2813,10 +2819,14 @@ for one session in the compose buffer is not the next session's."
 
 (defun agent--new-session-buffer (context)
   "Return the buffer in which a new session's first prompt is written.
-A buffer that holds a draft is returned as it is.  One that holds none
-is made ready for a session in CONTEXT."
+A buffer that holds a draft keeps its text and its own context, and its
+header line is made again, since the account and the settings it names
+may have changed.  One that holds none is made ready for a session in
+CONTEXT."
   (let ((buffer (get-buffer-create agent--new-session-buffer-name)))
-    (unless (agent--new-session-draft-p buffer)
+    (if (agent--new-session-draft-p buffer)
+        (with-current-buffer buffer
+          (agent--new-session-set-context agent--new-session-context))
       (agent--new-session-prepare buffer context))
     buffer))
 
@@ -2832,14 +2842,101 @@ is made ready for a session in CONTEXT."
   (with-current-buffer buffer
     (agent-new-session-mode)
     (erase-buffer)
-    (setq agent--new-session-context context)))
+    (agent--new-session-set-context context)))
 
-(defun agent--new-session-header ()
-  "Return the header line of a compose buffer for a new session.
-It gives the keys alone, each in a word or two, so that a window of
-ordinary width shows them all: 138 columns with the keys as shipped."
-  (substitute-command-keys
-   "\\<agent-compose-mode-map>\\[agent-compose-send] start (\\[universal-argument] shows it), \\[agent-compose-cancel] cancel, \\[agent-compose-attach-image] image, \\<agent-new-session-mode-map>\\[agent-new-session-next-backend] backend, \\[agent-new-session-set-directory] dir, \\[agent-new-session-set-account] account, \\[agent-new-session-set-model] model, \\[agent-new-session-set-effort] effort"))
+(defun agent--new-session-set-context (context)
+  "Make CONTEXT where the current compose buffer's session will run.
+CONTEXT is as `agent--new-session-context' describes.  The header line
+is made to show it."
+  (setq agent--new-session-context context
+        header-line-format (agent--new-session-header context)))
+
+(defun agent--new-session-header (context)
+  "Return the header line of a compose buffer for a new session in CONTEXT.
+CONTEXT is as `agent--new-session-context' describes.  The header gives
+each setting with its value and then the key that changes it, and after
+them the keys that act on the prompt, which are the part to lose in a
+window too narrow for it all.  The directory goes by its last component;
+the echo area names it in full when a setting changes.  Percent signs
+are doubled, since a header line reads them as constructs."
+  (let ((settings (agent--new-session-effective-settings context)))
+    (string-replace
+     "%" "%%"
+     (string-join
+      (append
+       (mapcar
+        (pcase-lambda (`(,name ,value ,command))
+          (format "%s: %s (%s)" name value
+                  (agent--key-text 'agent-new-session-mode-map command)))
+        `(("backend" ,(agent--backend-name (plist-get context :backend))
+           agent-new-session-next-backend)
+          ("dir" ,(agent--new-session-directory-label context)
+           agent-new-session-set-directory)
+          ("account" ,(agent--new-session-account-name context)
+           agent-new-session-set-account)
+          ("model" ,(or (plist-get settings :model) "default")
+           agent-new-session-set-model)
+          ("effort" ,(or (plist-get settings :effort) "default")
+           agent-new-session-set-effort)))
+       (list (format "start (%s, %s shows it)"
+                     (agent--key-text 'agent-compose-mode-map
+                                      'agent-compose-send)
+                     (agent--key-text 'global-map 'universal-argument))
+             (format "cancel (%s)"
+                     (agent--key-text 'agent-compose-mode-map
+                                      'agent-compose-cancel))
+             (format "image (%s)"
+                     (agent--key-text 'agent-compose-mode-map
+                                      'agent-compose-attach-image))))
+      ", "))))
+
+(defun agent--key-text (map command)
+  "Return the key that runs COMMAND in the keymap MAP names, as help shows it."
+  (substitute-command-keys (format "\\<%s>\\[%s]" map command)))
+
+(defun agent--new-session-directory-label (context)
+  "Return the last component of the directory of CONTEXT.
+The home directory and the root are named as they are abbreviated."
+  (let* ((directory (directory-file-name
+                     (abbreviate-file-name (plist-get context :directory))))
+         (name (file-name-nondirectory directory)))
+    (if (string-empty-p name) directory name)))
+
+(defun agent--new-session-account-name (context)
+  "Return the name of the account or pool a session in CONTEXT gets.
+\"none\" stands for a backend without accounts, and \"default\" for one
+whose accounts have none selected."
+  (cond ((agent--new-session-selection context))
+        ((agent-account-list (plist-get context :backend)) "default")
+        (t "none")))
+
+(defun agent--new-session-effective-settings (context)
+  "Return the model and effort a session in CONTEXT will start with.
+A plist of `:model' and `:effort'.  What CONTEXT does not set is what the
+backend says its CLI is set up to use, with its `:start-defaults', or nil
+when it does not say."
+  (let* ((backend (plist-get context :backend))
+         (model (plist-get context :model))
+         (effort (plist-get context :effort))
+         (function (agent-backend-start-defaults (agent-backend backend)))
+         (defaults (and function
+                        (not (and model effort))
+                        (funcall function
+                                 (agent--new-session-settings-account context)
+                                 (plist-get context :directory)
+                                 model))))
+    (list :model (or model (plist-get defaults :model))
+          :effort (or effort (plist-get defaults :effort)))))
+
+(defun agent--new-session-settings-account (context)
+  "Return the account whose settings a session in CONTEXT would read, or nil.
+A pool stands for its first member: which one the session gets is decided
+as it starts, and the members of a pool share their model and effort."
+  (let ((backend (plist-get context :backend))
+        (selection (agent--new-session-selection context)))
+    (if (and selection (agent-account-pool-p backend selection))
+        (car (agent-account-pool-members backend selection))
+      selection)))
 
 (defun agent--backend-name (backend)
   "Return the name BACKEND goes by in text: its label, else its symbol."
@@ -2854,15 +2951,22 @@ the one the directory gets: the one its rule names, else the current
 selection, else the backend's default.  A pool is named and not routed,
 which happens when the session starts.  Nil when the backend has no
 accounts."
-  (let ((backend (plist-get context :backend))
-        (chosen (plist-get context :selection)))
-    (cond
-     (chosen (format "%s, chosen here" chosen))
-     ((not (agent-account-list backend)) nil)
-     ((agent-account-directory-selection backend
-                                         (plist-get context :directory)))
-     ((agent-account-current backend))
-     (t "the default account"))))
+  (if-let* ((chosen (plist-get context :selection)))
+      (format "%s, chosen here" chosen)
+    (when (agent-account-list (plist-get context :backend))
+      (or (agent--new-session-selection context)
+          "the default account"))))
+
+(defun agent--new-session-selection (context)
+  "Return the account or pool a session in CONTEXT gets, or nil for none.
+That is the one chosen in the buffer, else the one the directory's rule
+names, else the current selection."
+  (let ((backend (plist-get context :backend)))
+    (or (plist-get context :selection)
+        (and (agent-account-list backend)
+             (or (agent-account-directory-selection
+                  backend (plist-get context :directory))
+                 (agent-account-current backend))))))
 
 (defun agent-new-session-next-backend ()
   "Make the session being written run the next registered backend.
@@ -2889,11 +2993,12 @@ Signal a `user-error' in a buffer that is not writing a new session."
 (defun agent--new-session-change (&rest changes)
   "Apply CHANGES to where the current compose buffer's session will run.
 CHANGES is a plist of the keys `agent--new-session-context' describes.
-The echo area says what the session will be, as the header line does not."
+The header line shows them, and the echo area says in full what the
+session will be."
   (let ((context (copy-sequence (agent--new-session-current-context))))
     (while changes
       (setq context (plist-put context (pop changes) (pop changes))))
-    (setq agent--new-session-context context)
+    (agent--new-session-set-context context)
     (message "%s" (agent--new-session-description context))))
 
 (defun agent--new-session-description (context)
@@ -3168,12 +3273,12 @@ new one."
       (agent-new-session-mode)
       (erase-buffer)
       (insert (plist-get kept :text))
-      (setq agent--new-session-context
-            (list :backend (plist-get kept :backend)
-                  :directory (plist-get kept :directory)
-                  :selection (plist-get kept :selection)
-                  :model (plist-get kept :model)
-                  :effort (plist-get kept :effort))))
+      (agent--new-session-set-context
+       (list :backend (plist-get kept :backend)
+             :directory (plist-get kept :directory)
+             :selection (plist-get kept :selection)
+             :model (plist-get kept :model)
+             :effort (plist-get kept :effort))))
     buffer))
 
 ;;;; Tab bar
