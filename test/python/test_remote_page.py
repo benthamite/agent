@@ -633,14 +633,14 @@ class RemotePageTest(unittest.TestCase):
                               account: "a", state: i % 2 ? "busy" : "waiting" });
             document.body.append(el);
             const style = getComputedStyle(el.querySelector('.meta'));
-            const muted = getComputedStyle(el.querySelector('.account')).color;
+            const muted = getComputedStyle(el.querySelector('.age')).color;
             return [style.color, style.fontWeight, style.color !== muted]; })""")
         self.assertEqual(colors[0], colors[2])
         self.assertEqual(len({c[0] for c in colors[:4]}), 3)
         for color in colors[:4]:
             self.assertEqual(color[1:], ["600", True])
 
-    def test_cards_put_project_left_and_account_and_time_right(self):
+    def test_cards_put_project_left_and_time_right(self):
         cards = self.page.evaluate("""() => {
           const now = Date.now() / 1000;
           show('list-view');
@@ -656,19 +656,18 @@ class RemotePageTest(unittest.TestCase):
             const part = (c) => el.querySelector(c);
             const box = (c) => part(c).getBoundingClientRect();
             return { name: part('.name').textContent, project: part('.meta').textContent,
-                     account: part('.account').textContent, age: part('.age').textContent,
+                     text: el.textContent, age: part('.age').textContent,
                      left: box('.meta').left, nameLeft: box('.name').left,
                      modelLeft: box('.model').left, modelRight: box('.model').right,
-                     below: box('.model').top >= box('.name').bottom, accountRight: box('.account').right,
+                     below: box('.model').top >= box('.name').bottom,
                      ageRight: box('.age').right, cardRight: el.getBoundingClientRect().right,
-                     apart: box('.meta').right <= box('.account').left &&
-                            box('.account').right <= box('.age').left,
+                     apart: box('.meta').right <= box('.age').left,
                      badge: !!part('.badge') }; }); }""")
         self.assertEqual([c["name"] for c in cards], ["fix", "x:y", "p", "q:z", "w"])
         self.assertEqual([c["age"] for c in cards], ["5s", "59m", "10d", "365d", ""])
-        self.assertEqual(cards[0]["account"], "a")
+        self.assertNotIn("bb", cards[2]["text"])
         self.assertEqual(cards[0]["project"], "p")
-        for edge in ("modelLeft", "left", "accountRight", "ageRight"):
+        for edge in ("modelLeft", "left", "ageRight"):
             self.assertEqual(len({c[edge] for c in cards}), 1, edge)
         for c in cards:
             self.assertTrue(c["apart"])

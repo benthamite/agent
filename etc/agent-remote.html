@@ -59,16 +59,12 @@
   .summary .name { font-size: 17px; font-weight: 600; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
   /* The stripe's color is the only sign of the state, so the second row has
-     room for the account and the time at its right end.  The time has one
-     width on every card, so the accounts beside it end at one edge. */
+     room for the project, and the time at its right end. */
   .summary .details { display: flex; align-items: center; gap: 8px; margin-top: 4px;
     min-height: 18px; }
   /* The project, in a color of its own, to be found at a glance. */
   .summary .meta { flex: 1; min-width: 0; font-size: 15px; font-weight: 600;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .summary .account { flex: 0 1 auto; max-width: 50%; font-size: 13px;
-    color: var(--muted); overflow: hidden; text-overflow: ellipsis;
-    white-space: nowrap; }
   .summary .age { flex: none; min-width: 4.5ch; text-align: right;
     font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; }
@@ -882,9 +878,6 @@ function summary(s) {
   meta.className = "meta";
   meta.textContent = s.project || "";
   meta.style.color = projectColor(s.project || "");
-  const account = document.createElement("span");
-  account.className = "account";
-  account.textContent = s.account || "";
   const time = document.createElement("span");
   time.className = "age";
   time.textContent = age(s.prompted);
@@ -892,7 +885,7 @@ function summary(s) {
   model.className = "model";
   // Until the model is known, the backend at least tells whose it is.
   model.textContent = shortModel(s.model) || (s.backend || "").replace("-code", "");
-  details.append(model, effortBars(s.effort), fastMark(s.fast), meta, account, time);
+  details.append(model, effortBars(s.effort), fastMark(s.fast), meta, time);
   el.append(name, details);
   return el;
 }
