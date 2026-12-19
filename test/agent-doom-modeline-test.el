@@ -42,6 +42,24 @@
                       (agent-doom-modeline-session-status))
                      " proj | gpt | high | 50%% done ")))))
 
+(ert-deftest agent-doom-modeline-test-session-status-shows-claude-cost ()
+  "A Claude session shows its cost after the effort, and no cost when unknown."
+  (skip-unless (require 'doom-modeline nil t))
+  (agent-doom-modeline-test--with-session 'claude-code
+    (cl-letf (((symbol-function 'agent-claude-status-model)
+               (lambda () "Fable"))
+              ((symbol-function 'agent-claude-status-effort)
+               (lambda () "high"))
+              ((symbol-function 'agent-claude-status-cost)
+               (lambda () 1234.567)))
+      (should (equal (substring-no-properties
+                      (agent-doom-modeline-session-status))
+                     " proj | Fable | high | $1234.57 | 50%% done "))
+      (cl-letf (((symbol-function 'agent-claude-status-cost) #'ignore))
+        (should (equal (substring-no-properties
+                        (agent-doom-modeline-session-status))
+                       " proj | Fable | high | 50%% done "))))))
+
 (ert-deftest agent-doom-modeline-test-session-status-omits-unknown-fields ()
   "A field with no value is left out together with its separator."
   (skip-unless (require 'doom-modeline nil t))

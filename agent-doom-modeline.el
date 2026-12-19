@@ -43,6 +43,7 @@
 (declare-function agent-session-accepts-wake-ups-p "agent")
 (declare-function agent-claude-status-model "agent-claude")
 (declare-function agent-claude-status-effort "agent-claude")
+(declare-function agent-claude-status-cost "agent-claude")
 (declare-function agent-codex-status-model "agent-codex")
 (declare-function agent-codex-status-effort "agent-codex")
 (declare-function doom-modeline-spc "doom-modeline-core")
@@ -51,7 +52,8 @@
 (defun agent-doom-modeline-session-status ()
   "Return the description of the current buffer's session for the modeline.
 It holds the backend icon, the session name, the model, the reasoning
-effort, the account and the status the session's agent last published,
+effort, the session's cost, the account and the status the session's
+agent last published,
 with a monitor icon after the name while the session accepts wake-ups
 from outside tools.
 Return nil when the current buffer is not a session."
@@ -68,6 +70,9 @@ Return nil when the current buffer is not a session."
        (agent-doom-modeline--field (agent-doom-modeline--model backend) "Model")
        (agent-doom-modeline--field (agent-doom-modeline--effort backend)
                                    "Reasoning effort")
+       (agent-doom-modeline--field
+        (agent-doom-modeline--cost backend)
+        "Session cost in USD at list prices, as Claude Code reports it")
        (agent-doom-modeline--field (and session (agent-session-account session))
                                    "Account" 'doom-modeline-buffer-path)
        (agent-doom-modeline--field
@@ -96,6 +101,15 @@ BACKEND is the name of the session's backend."
   (pcase backend
     ('claude-code (agent-claude-status-effort))
     ('codex (agent-codex-status-effort))))
+
+(defun agent-doom-modeline--cost (backend)
+  "Return the cost so far of the current buffer's session, or nil.
+BACKEND is the name of the session's backend.  Only Claude Code reports a
+cost; the text is a dollar amount such as \"$12.40\"."
+  (when-let* (((eq backend 'claude-code))
+              (cost (agent-claude-status-cost))
+              ((numberp cost)))
+    (format "$%.2f" cost)))
 
 (defun agent-doom-modeline--field (text help &optional face)
   "Return TEXT as a modeline field preceded by a separator, or nil.
