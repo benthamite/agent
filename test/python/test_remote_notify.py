@@ -152,10 +152,23 @@ class RemoteNotifyTest(unittest.TestCase):
         self.assertEqual(self.cards(page), [True, False])
         main = self.bell(page, "#list-notify")
         self.assertEqual((main["on"], main["label"]),
-                         (False, "Notifications on for some sessions"))
+                         (True, "Notifications on for some sessions"))
+        self.assertEqual(page.locator("#list-notify .half").count(), 1)
         self.tap(page, "#list-notify")
         self.assertEqual(self.cards(page), [True, True])
         self.assertTrue(self.bell(page, "#list-notify")["on"])
+        self.assertEqual(page.locator("#list-notify .half").count(), 0)
+
+    def test_main_bell_is_in_line_with_the_cards_bells(self):
+        page = self.open(with_app=True)
+        for width in (390, 360):
+            page.set_viewport_size({"width": width, "height": 780})
+            middles = page.evaluate("""() => ['#list-notify svg', '.card-bell svg'].map((s) => {
+              const r = document.querySelector(s).getBoundingClientRect();
+              return (r.left + r.right) / 2; })""")
+            self.assertAlmostEqual(*middles, delta=0.6)
+            self.assertLessEqual(page.evaluate(
+                "document.querySelector('.list-tools').scrollWidth"), width)
 
     def test_card_bell_silences_one_session_and_does_not_open_it(self):
         page = self.open(with_app=True)

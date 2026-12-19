@@ -262,6 +262,8 @@
   .list-tools select { font: inherit; color: var(--text); background: var(--panel-2);
     border: 0; border-radius: 10px; padding: 8px 9px; }
   .list-tools .toggle { min-width: 40px; }
+  /* In line with the cards' bells below it. */
+  #list-notify { flex: none; width: 40px; margin-right: 2px; }
   .list-tools .toggle:disabled { opacity: .4; }
   .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
     align-items: flex-end; }
@@ -345,7 +347,6 @@
 <section id="list-view" class="view active">
   <header class="list-tools">
     <button class="toggle" id="list-new">New</button>
-    <button class="toggle bell" id="list-notify" hidden></button>
     <select id="list-sort" aria-label="Sort by">
       <option value="manual">Manual</option>
       <option value="project">Project</option>
@@ -356,6 +357,7 @@
     <button class="toggle" id="list-sort-direction"></button>
     <span id="list-status" class="status"></span>
     <button class="toggle" id="list-report">Report</button>
+    <button class="toggle bell" id="list-notify" hidden></button>
   </header>
   <div id="list"></div>
 </section>
@@ -2584,17 +2586,21 @@ const NOTIFY_LABEL = { off: "Notifications off",
                        visual: "Notifications: banner, no sound",
                        sound: "Notifications: banner and sound" };
 const BELL = "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0";
+// The left half of the bell, filled in when only some sessions notify.
+const HALF_BELL = "M12 2a6 6 0 0 0-6 6c0 7-3 9-3 9h9z";
 const NOTIFY_ICON = { off: BELL + "M2 2l20 20", some: BELL, visual: BELL,
                       sound: BELL + "M22 8c0-2.3-.8-4.3-2-6M4 2C2.8 3.7 2 5.7 2 8" };
 
 function drawBell(b, mode) {
   b.hidden = !app;
-  b.classList.toggle("on", mode === "visual" || mode === "sound");
+  b.classList.toggle("on", mode !== "off");
   b.title = NOTIFY_LABEL[mode];
   b.setAttribute("aria-label", NOTIFY_LABEL[mode]);
   b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
     + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
-    + '<path d="' + NOTIFY_ICON[mode] + '"/></svg>';
+    + '<path d="' + NOTIFY_ICON[mode] + '"/>'
+    + (mode === "some" ? '<path class="half" fill="currentColor" stroke="none" d="'
+                         + HALF_BELL + '"/>' : "") + '</svg>';
 }
 
 function phoneNotifyMode() {
