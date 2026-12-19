@@ -472,6 +472,41 @@ class RemotePageTest(unittest.TestCase):
         self.page.mouse.up()
         self.page.wait_for_timeout(50)
 
+    def panel(self, sheet):
+        return self.page.evaluate("""(s) => {
+          const r = document.querySelector(s + ' .panel').getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom }; }""", sheet)
+
+    def test_sheets_hang_from_the_bar_that_opens_them(self):
+        bar = "document.querySelector('.view.active header').getBoundingClientRect().bottom"
+        for button, sheet in (("#exit", "#exit-sheet"), ("#restart", "#restart-sheet"),
+                              ("#new", "#new-sheet"), ("#session-title", "#settings-sheet")):
+            with self.subTest(sheet):
+                self.page.click(button)
+                self.page.wait_for_timeout(50)
+                panel = self.panel(sheet)
+                self.assertAlmostEqual(panel["top"], self.page.evaluate(bar), delta=0.5)
+                self.assertLess(panel["bottom"], 780)
+                self.page.mouse.click(200, 20)
+                self.assertFalse(self.visible(sheet))
+
+    def test_exit_from_a_swipe_opens_by_its_card(self):
+        self.page.go_back()
+        self.page.wait_for_selector("#list-view.active")
+        for top in (150, 700):
+            with self.subTest(top):
+                card = self.page.evaluate("""(top) => {
+                  const el = document.querySelector('.slot');
+                  el.style.marginTop = '';
+                  el.style.marginTop = top - el.getBoundingClientRect().top + 'px';
+                  openExitFor(el.session, el);
+                  return el.getBoundingClientRect().bottom; }""", top)
+                panel = self.panel("#exit-sheet")
+                self.assertLessEqual(panel["bottom"], 780 - 13)
+                if top == 150:
+                    self.assertAlmostEqual(panel["top"], card, delta=0.5)
+                self.page.evaluate("closeSheets()")
+
     def test_new_sheet_bookmarks(self):
         self.page.click("#new")
         self.page.wait_for_selector(".folder")

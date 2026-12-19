@@ -259,12 +259,14 @@
   /* In line with the cards' bells below it. */
   #list-notify { flex: none; width: 40px; margin-right: 2px; }
   .list-tools .toggle:disabled { opacity: .4; }
+  /* A sheet hangs from what opened it, see openSheet, so that the finger
+     has no way to go.  The gap below leaves somewhere to tap it away. */
   .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
-    align-items: flex-end; }
+    align-items: flex-start;
+    padding-bottom: max(14px, env(safe-area-inset-bottom)); }
   .sheet.open { display: flex; }
-  .sheet .panel { width: 100%; max-height: 80vh; overflow-y: auto;
-    background: var(--panel); border-radius: 16px 16px 0 0; padding: 14px;
-    padding-bottom: max(14px, env(safe-area-inset-bottom));
+  .sheet .panel { width: 100%; max-height: 100%; overflow-y: auto;
+    background: var(--panel); border-radius: 0 0 16px 16px; padding: 14px;
     display: flex; flex-direction: column; gap: 8px; }
   .sheet h2 { font-size: 16px; margin: 0 0 4px; }
   .sheet .note { font-size: 13px; color: var(--muted); margin: 0; }
@@ -292,7 +294,8 @@
     background: var(--panel-2); font-weight: 600; }
   .sheet .actions .go { background: var(--accent); color: #fff; }
   .sheet .actions .go:disabled { opacity: .5; }
-  #new-sheet .panel { height: 80vh; overflow: hidden; }
+  .sheet.apart .panel { border-radius: 16px; }
+  #new-sheet .panel { height: 100%; overflow: hidden; }
   #new-path { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
   #folder-bar { display: flex; flex-wrap: wrap; gap: 6px; }
   #folder-bar button:disabled { opacity: .45; }
@@ -1052,7 +1055,7 @@ function finishSwipe(ended, cancelled) {
     setSnoozed(s, !s.snoozed);
     return;
   }
-  if (armed) openExitFor(s);
+  if (armed) openExitFor(s, el);
   button.classList.add("settling");
   button.style.transform = "";
   button.addEventListener("transitionend", renderUnlessTouched, { once: true });
@@ -2071,7 +2074,7 @@ async function openRestart() {
   $("restart-go").textContent = "Restart";
   $("choices").replaceChildren();
   $("restart-note").textContent = "Loading…";
-  $("restart-sheet").classList.add("open");
+  openSheet("restart-sheet");
   try {
     const data = await api("/api/accounts?id=" + encodeURIComponent(current));
     $("restart-note").textContent =
@@ -2115,7 +2118,7 @@ async function openSettings() {
   for (const id of ["set-model", "set-effort", "set-fast"]) $(id).replaceChildren();
   $("settings-note").textContent = $("settings-fast-note").textContent = "";
   $("settings-error").textContent = "Loading…";
-  $("settings-sheet").classList.add("open");
+  openSheet("settings-sheet");
   await refreshSettings();
 }
 
@@ -2189,6 +2192,22 @@ async function changeSetting(setting, value, data) {
   }
 }
 
+// Open sheet ID right below ANCHOR, or else below the bar at the top of the
+// view.  Below an anchor too far down for it, it goes as low as it fits.
+function openSheet(id, anchor) {
+  const sheet = $(id);
+  const panel = sheet.querySelector(".panel");
+  const bar = document.querySelector(".view.active header").getBoundingClientRect().bottom;
+  sheet.style.paddingTop = bar + "px";
+  sheet.classList.toggle("apart", !!anchor);
+  sheet.classList.add("open");
+  if (!anchor) return;
+  const lowest = sheet.clientHeight - panel.offsetHeight
+    - parseFloat(getComputedStyle(sheet).paddingBottom);
+  const top = Math.min(anchor.getBoundingClientRect().bottom, lowest);
+  sheet.style.paddingTop = Math.max(bar, top) + "px";
+}
+
 function closeSheets() {
   for (const sheet of document.querySelectorAll(".sheet"))
     sheet.classList.remove("open");
@@ -2208,7 +2227,7 @@ async function openNew() {
   $("backends").replaceChildren();
   renderFolders();
   $("new-note").textContent = "Loading…";
-  $("new-sheet").classList.add("open");
+  openSheet("new-sheet");
   try {
     const query = current ? "?id=" + encodeURIComponent(current) : "";
     const data = await api("/api/backends" + query);
@@ -2226,7 +2245,7 @@ async function openNew() {
 function openReport() {
   $("report-note").textContent = "";
   $("report-send").disabled = false;
-  $("report-sheet").classList.add("open");
+  openSheet("report-sheet");
 }
 
 async function doReport() {
@@ -2517,11 +2536,11 @@ function openExit() {
   if (current) openExitFor({ id: current, name: currentName });
 }
 
-function openExitFor(s) {
+function openExitFor(s, anchor) {
   exitTarget = s.id;
   $("exit-note").textContent = s.name;
   $("exit-skills").disabled = $("exit-plain").disabled = false;
-  $("exit-sheet").classList.add("open");
+  openSheet("exit-sheet", anchor);
 }
 
 async function doExit(skills) {
