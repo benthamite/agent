@@ -127,6 +127,13 @@ these; the phone can remove those but not these."
   :type 'file
   :group 'agent-remote)
 
+(defcustom agent-remote-notify-file
+  (locate-user-emacs-file "agent-remote-notify.eld")
+  "File keeping which sessions notify the phone.
+See `agent-remote--notify-choice' for its contents."
+  :type 'file
+  :group 'agent-remote)
+
 (defcustom agent-remote-history-bytes (* 4 1024 1024)
   "Most bytes of a session's transcript that one history request reads.
 A request runs on Emacs's main thread, at roughly 12 ms per MiB, so
@@ -541,7 +548,9 @@ must call it exactly once, without signaling."
          ((and (equal method "GET") (equal path "/"))
           (list "200 OK" "text/html; charset=utf-8" (agent-remote--page)))
          ((and (equal method "GET") (equal path "/api/sessions"))
-          (agent-remote--json (list :sessions (agent-remote--sessions))))
+          (agent-remote--json
+           (list :sessions (agent-remote--sessions)
+                 :notify (if (car (agent-remote--notify-choice)) t :false))))
          ((and (equal method "GET") (equal path "/api/output"))
           (agent-remote--json (agent-remote--output request)))
          ((and (equal method "GET") (equal path "/api/history"))
@@ -580,6 +589,8 @@ must call it exactly once, without signaling."
           (agent-remote--json (agent-remote--snooze request)))
          ((equal path "/api/settings")
           (agent-remote--json (agent-remote--change-setting request)))
+         ((equal path "/api/notify")
+          (agent-remote--json (agent-remote--notify request)))
          ((equal path "/api/bookmark")
           (agent-remote--json (agent-remote--bookmark request)))
          (t (agent-remote--error "404 Not Found" "Not found"))))
@@ -638,7 +649,15 @@ reloads instead of misreading the newer API's answers."
   "Keep a notification for the phone and answer the requests awaiting one.
 TITLE and MESSAGE are its text, BUFFER the session buffer it concerns or
 nil, and BLOCKING non-nil when the session waits on the user's answer.
-Runs from `agent-notify-functions'."
+Those of a session that does not notify the phone are dropped.  Runs from
+`agent-notify-functions'."
+  (when (or (not (buffer-live-p buffer)) (agent-remote--notifies-p buffer))
+    (agent-remote--keep-notification title message buffer blocking)))
+
+(defun agent-remote--keep-notification (title message buffer blocking)
+  "Keep a notification and answer the requests awaiting one.
+TITLE, MESSAGE, BUFFER and BLOCKING are as
+`agent-remote--record-notification' takes them."
   (let ((live (buffer-live-p buffer)))
     (setq agent-remote--notification-seq (1+ agent-remote--notification-seq))
     (push (list :seq agent-remote--notification-seq
@@ -653,6 +672,55 @@ Runs from `agent-notify-functions'."
                             agent-remote--notifications)))
     (setcdr tail nil))
   (agent-remote--wake-notification-waiters))
+
+(defun agent-remote--notify-choice ()
+  "Return which sessions notify the phone, as (DEFAULT . EXCEPTIONS).
+DEFAULT is non-nil when a session does unless it was chosen not to, and
+EXCEPTIONS lists the names of the session buffers that go the other way.
+Until something is chosen every session notifies.  The choice is kept in
+a file, under names and not in the buffers, so that it outlives a
+restart of a session or of Emacs."
+  (or (agent--read-data-file agent-remote-notify-file)
+      (list t)))
+
+(defun agent-remote--notifies-p (buffer)
+  "Return non-nil when session BUFFER notifies the phone."
+  (pcase-let ((`(,default . ,exceptions) (agent-remote--notify-choice)))
+    (xor default (member (buffer-name buffer) exceptions))))
+
+(defun agent-remote--notify (request)
+  "Set which sessions notify the phone as REQUEST's JSON body says.
+The body's `on' is true or false.  It is for the session named by `id',
+or, without one, for every session, those still to come included.  With
+`only' true the session named becomes the only one that notifies.  Once
+no session is left that does, neither do those still to come.  Return
+`any', whether some session still notifies."
+  (let* ((args (agent-remote--json-body request))
+         (id (alist-get 'id args))
+         (name (and id (buffer-name (agent-remote--session-buffer id))))
+         (on (eq (alist-get 'on args) t)))
+    (agent--write-data-file
+     agent-remote-notify-file
+     (cond ((null name) (list on))
+           ((eq (alist-get 'only args) t) (list nil name))
+           (t (agent-remote--notify-choice-with name on))))
+    (let ((any (or (and on (null name))
+                   (seq-some #'agent-remote--notifies-p
+                             (agent-session-buffers)))))
+      (unless any
+        (agent--write-data-file agent-remote-notify-file (list nil)))
+      (list :ok t :any (if any t :false)))))
+
+(defun agent-remote--notify-choice-with (name on)
+  "Return the present choice with the session buffer NAME notifying if ON.
+Names of sessions that are gone are dropped."
+  (pcase-let* ((`(,default . ,exceptions) (agent-remote--notify-choice))
+               (live (mapcar #'buffer-name (agent-session-buffers)))
+               (others (seq-filter (lambda (other)
+                                     (and (member other live)
+                                          (not (equal other name))))
+                                   exceptions)))
+    (cons default (if (xor default on) (cons name others) others))))
 
 (defun agent-remote--wake-notification-waiters ()
   "Answer every request waiting for a notification."
@@ -741,6 +809,7 @@ the time last found there."
           :model (agent-remote--model buffer)
           :effort (or (agent-remote--effort buffer) "")
           :fast (agent-remote--fast-mode buffer)
+          :notify (if (agent-remote--notifies-p buffer) t :false)
           :state (symbol-name (agent-session-display-state buffer))
           :changed (and changed (truncate changed))
           :prompted (if unread

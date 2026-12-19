@@ -246,6 +246,16 @@
   .toggle.bell svg { width: 16px; height: 16px; display: block; }
   /* Only a transcript tells the prompts apart. */
   #session-view:not(.transcript) .jump { display: none; }
+  /* A card's own bell, over its top right corner.  It is not part of the
+     card, a button itself, so it steps aside while the card is swiped. */
+  .card-bell { position: absolute; top: 2px; right: 2px; width: 44px; height: 40px;
+    display: flex; align-items: center; justify-content: center;
+    background: none; color: var(--muted); }
+  .card-bell.on { color: var(--accent); }
+  .card-bell svg { width: 17px; height: 17px; display: block; }
+  .card.snoozed + .card-bell { opacity: .55; }
+  .slot.swipe-left .card-bell, .slot.swipe-right .card-bell { display: none; }
+  .card:has(+ .card-bell) .name { padding-right: 30px; }
   .list-tools { gap: 8px; font-size: 13px; }
   .list-tools .status { flex: 1; min-width: 0; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
@@ -523,6 +533,9 @@ const DRAG_SCROLL_ZONE = 48;
 const DRAG_SCROLL_STEP = 8;
 // The session list as last rendered.
 let listSessions = [];
+// The open session as last reported, and whether new sessions notify.
+let currentSession = null;
+let notifyDefault = true;
 // The touch on a card in progress; the list is not rendered during one.
 let touch = null;
 // Counts changes made here, so that a poll begun before one cannot undo it.
@@ -709,10 +722,12 @@ function setStatus(id, text, isError) {
 async function refreshList() {
   const changes = listChanges;
   try {
-    const { sessions } = await api("/api/sessions");
+    const { sessions, notify } = await api("/api/sessions");
     sessions.sort((a, b) => byState(a, b) || byChanged(a, b));
     if (changes !== listChanges) return;
     listSessions = sessions;
+    notifyDefault = notify !== false;
+    renderBells();
     if (!touch) renderSessions();
     setStatus("list-status", "");
   } catch (e) {
@@ -775,6 +790,13 @@ function slot(s) {
   const reveal = document.createElement("div");
   reveal.className = "reveal";
   el.append(reveal, card(s));
+  if (app) {
+    const bell = document.createElement("button");
+    bell.className = "card-bell";
+    drawBell(bell, sessionNotifyMode(s));
+    bell.addEventListener("click", () => toggleSessionNotify(s));
+    el.append(bell);
+  }
   return el;
 }
 
@@ -887,6 +909,8 @@ function summary(s) {
 // the first refresh tells the rest.
 function renderSessionHead(s) {
   currentName = s.name;
+  currentSession = s;
+  renderBells();
   $("session-head").className = stateClasses(s);
   const lines = summary(s);
   const opens = document.createElement("span");
@@ -1163,11 +1187,13 @@ async function refreshSession(forceBottom) {
   const id = current;
   const state = past;
   const after = hasTranscript() ? state.after : null;
+  const changes = listChanges;
   try {
     const query = "/api/output?id=" + encodeURIComponent(id)
       + (after === null ? "" : "&after=" + after);
     const data = await api(query);
     if (id !== current || state !== past) return;
+    if (changes !== listChanges) data.notify = currentSession.notify;
     renderSessionHead(data);
     if (settingWanted && $("settings-sheet").classList.contains("open")) refreshSettings();
     const out = $("output");
@@ -2545,36 +2571,133 @@ async function doRestart() {
 
 // Notifications come from the Agents app, which gives the page
 // `window.AgentApp'; a browser cannot show them from a page served over
-// plain http, so there the bell buttons stay hidden.  The mode is "off",
-// "visual" (a banner) or "sound" (a banner with sound), and the bell
-// steps through them in that order.
+// plain http, so there the bell buttons stay hidden.  The app's mode is
+// "off", "visual" (a banner) or "sound" (a banner with sound), and holds for
+// the phone; which sessions notify is Emacs's to know, so that it sends no
+// others.  A session's bell turns that session on or off.  The bell over the
+// list is for all of them, and steps through the three modes.
 const app = window.AgentApp && typeof window.AgentApp.setNotifyMode === "function"
   ? window.AgentApp : null;
-const NOTIFY_NEXT = { off: "visual", visual: "sound", sound: "off" };
+const NOTIFY_LAST_KEY = "agent-remote-notify-last";
 const NOTIFY_LABEL = { off: "Notifications off",
+                       some: "Notifications on for some sessions",
                        visual: "Notifications: banner, no sound",
                        sound: "Notifications: banner and sound" };
 const BELL = "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0";
-const NOTIFY_ICON = { off: BELL + "M2 2l20 20", visual: BELL,
+const NOTIFY_ICON = { off: BELL + "M2 2l20 20", some: BELL, visual: BELL,
                       sound: BELL + "M22 8c0-2.3-.8-4.3-2-6M4 2C2.8 3.7 2 5.7 2 8" };
 
-function renderNotifyMode(mode) {
-  if (!NOTIFY_ICON[mode]) mode = "off";
-  for (const b of document.querySelectorAll(".bell")) {
-    b.hidden = !app;
-    b.classList.toggle("on", mode !== "off");
-    b.title = NOTIFY_LABEL[mode];
-    b.setAttribute("aria-label", NOTIFY_LABEL[mode]);
-    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
-      + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
-      + '<path d="' + NOTIFY_ICON[mode] + '"/></svg>';
-  }
+function drawBell(b, mode) {
+  b.hidden = !app;
+  b.classList.toggle("on", mode === "visual" || mode === "sound");
+  b.title = NOTIFY_LABEL[mode];
+  b.setAttribute("aria-label", NOTIFY_LABEL[mode]);
+  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="' + NOTIFY_ICON[mode] + '"/></svg>';
+}
+
+function phoneNotifyMode() {
+  const mode = app ? app.notifyMode() : "off";
+  return mode === "visual" || mode === "sound" ? mode : "off";
+}
+
+function sessionNotifyMode(s) {
+  return s && s.notify === false ? "off" : phoneNotifyMode();
+}
+
+function allNotifyMode() {
+  const on = listSessions.filter((s) => s.notify !== false).length;
+  if (on === listSessions.length && notifyDefault) return phoneNotifyMode();
+  return on && phoneNotifyMode() !== "off" ? "some" : "off";
+}
+
+function renderBells() {
+  drawBell($("list-notify"), allNotifyMode());
+  drawBell($("notify"), sessionNotifyMode(currentSession));
+}
+
+function showNotifyChange() {
+  renderBells();
+  if (!touch) renderSessions();
 }
 
 // The app may first ask Android for permission to notify; it then
 // reports the outcome through `agentNotifyModeChanged'.
+function setPhoneNotifyMode(mode) {
+  app.setNotifyMode(mode);
+  if (mode === "off") return;
+  try {
+    localStorage.setItem(NOTIFY_LAST_KEY, mode);
+  } catch (e) {
+    // A session's bell then starts with a banner without sound.
+  }
+}
+
+function lastNotifyMode() {
+  try {
+    return localStorage.getItem(NOTIFY_LAST_KEY) === "sound" ? "sound" : "visual";
+  } catch (e) {
+    return "visual";
+  }
+}
+
+// Off, then all sessions with a banner, with sound, and off again.  When
+// only some notify, the first tap is for the rest.
 function cycleNotifyMode() {
-  renderNotifyMode(app.setNotifyMode(NOTIFY_NEXT[app.notifyMode()] || "off"));
+  const mode = allNotifyMode();
+  if (mode === "sound") {
+    setPhoneNotifyMode("off");
+    showNotifyChange();
+  } else if (mode === "visual") {
+    setPhoneNotifyMode("sound");
+    showNotifyChange();
+  } else {
+    const phone = phoneNotifyMode();
+    changeNotify({ on: true }, () => true,
+                 phone !== "off" ? phone : "visual");
+  }
+}
+
+// With the phone's notifications off no session notifies, whatever Emacs
+// has kept, so the one turned on then is the only one.
+function toggleSessionNotify(s) {
+  const on = sessionNotifyMode(s) === "off";
+  const only = on && phoneNotifyMode() === "off";
+  changeNotify(only ? { id: s.id, on, only } : { id: s.id, on },
+               (other) => other.id === s.id ? on : only ? false : other.notify,
+               only ? lastNotifyMode() : null);
+}
+
+// Send Emacs the change BODY, show it at once as NOTIFIES tells it of each
+// session, and then put the phone in MODE, if given.
+async function changeNotify(body, notifies, mode) {
+  const before = { all: notifyDefault,
+                   each: new Map(listSessions.map((s) => [s.id, s.notify])),
+                   open: currentSession && currentSession.notify };
+  listChanges++;
+  for (const s of new Set([...listSessions, currentSession]))
+    if (s) s.notify = notifies(s);
+  if (!body.id) notifyDefault = body.on;
+  else if (body.only) notifyDefault = false;
+  showNotifyChange();
+  try {
+    const { any } = await api("/api/notify", body);
+    if (!any) {
+      notifyDefault = false;
+      setPhoneNotifyMode("off");
+    } else if (mode) {
+      setPhoneNotifyMode(mode);
+    }
+  } catch (e) {
+    notifyDefault = before.all;
+    for (const s of listSessions) s.notify = before.each.get(s.id);
+    if (currentSession) currentSession.notify = before.open;
+    if (current) showSessionTrouble("Error");
+    else setStatus("list-status", "Error: " + e.message, true);
+  }
+  listChanges++;
+  showNotifyChange();
 }
 
 // Tell the app which session is on show, whose notifications it skips.
@@ -2582,7 +2705,7 @@ function setViewing(id) {
   if (app) app.setViewing(id || "");
 }
 
-window.agentNotifyModeChanged = renderNotifyMode;
+window.agentNotifyModeChanged = showNotifyChange;
 
 // The app calls this when a notification about session ID is tapped.
 window.agentOpenSession = (id, name) => {
@@ -2664,9 +2787,9 @@ $("folder-hidden").addEventListener("click", () => {
   renderFolders();
 });
 $("exit").addEventListener("click", openExit);
-$("notify").addEventListener("click", cycleNotifyMode);
+$("notify").addEventListener("click", () => toggleSessionNotify(currentSession));
 $("list-notify").addEventListener("click", cycleNotifyMode);
-renderNotifyMode(app ? app.notifyMode() : "off");
+renderBells();
 $("exit-skills").addEventListener("click", () => doExit(true));
 $("exit-plain").addEventListener("click", () => doExit(false));
 for (const sheet of document.querySelectorAll(".sheet")) {

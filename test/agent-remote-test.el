@@ -1514,6 +1514,83 @@ Filing is asynchronous, so the response waits for it."
                                (list buffer 'fast t)
                                (list buffer 'fast nil)))))))))
 
+(defmacro agent-remote-test--with-notify-sessions (names &rest body)
+  "Run BODY with a session buffer for each of NAMES and no saved choice.
+Bind `notifying' to a function returning the names that notify, and
+`choose' to one that posts its arguments, a plist, to the endpoint and
+returns whether any session still notifies."
+  (declare (indent 1))
+  `(let* ((agent-remote-notify-file (make-temp-name
+                                     (expand-file-name "notify" temporary-file-directory)))
+          (buffers (mapcar #'get-buffer-create ,names)))
+     (unwind-protect
+         (cl-letf (((symbol-function 'agent-session-buffers)
+                    (lambda () (seq-filter #'buffer-live-p buffers)))
+                   ((symbol-function 'agent-display-name) #'buffer-name))
+           (cl-flet ((notifying ()
+                       (mapcar #'buffer-name
+                               (seq-filter #'agent-remote--notifies-p
+                                           (agent-session-buffers))))
+                     (choose (&rest body)
+                       (plist-get (agent-remote--notify
+                                   (list :body (json-serialize body)))
+                                  :any)))
+             ,@body))
+       (mapc #'kill-buffer (seq-filter #'buffer-live-p buffers))
+       (when (file-exists-p agent-remote-notify-file)
+         (delete-file agent-remote-notify-file)))))
+
+(ert-deftest agent-remote-test-notify-is-chosen-per-session ()
+  "A session's choice leaves the others alone, and one for all covers all."
+  (agent-remote-test--with-notify-sessions '("nt-a" "nt-b" "nt-c")
+    (should (equal (notifying) '("nt-a" "nt-b" "nt-c")))
+    (should (eq (choose :id "nt-a" :on :false) t))
+    (choose :id "nt-a" :on :false)
+    (should (equal (notifying) '("nt-b" "nt-c")))
+    (choose :id "nt-a" :on t)
+    (should (equal (notifying) '("nt-a" "nt-b" "nt-c")))
+    (choose :id "nt-b" :on t :only t)
+    (should (equal (notifying) '("nt-b")))
+    (choose :id "nt-c" :on t)
+    (should (equal (notifying) '("nt-b" "nt-c")))
+    (choose :on t)
+    (should (equal (notifying) '("nt-a" "nt-b" "nt-c")))
+    (should (eq (choose :on :false) :false))
+    (should-not (notifying))
+    (should-error (choose :id "nt-none" :on t) :type 'user-error)))
+
+(ert-deftest agent-remote-test-notify-off-for-the-last-covers-new-sessions ()
+  "Turning the last session off leaves a new one off, and a name outlives it."
+  (agent-remote-test--with-notify-sessions '("nt-a" "nt-b")
+    (choose :id "nt-a" :on :false)
+    (should (eq (choose :id "nt-b" :on :false) :false))
+    (push (get-buffer-create "nt-new") buffers)
+    (should-not (notifying))
+    (choose :id "nt-a" :on t)
+    (kill-buffer "nt-a")
+    (setq buffers (list (get-buffer-create "nt-a")))
+    (should (equal (notifying) '("nt-a")))))
+
+(ert-deftest agent-remote-test-notify-for-all-holds-without-sessions ()
+  "Turning notifications on with no session running keeps them on."
+  (agent-remote-test--with-notify-sessions nil
+    (should (eq (choose :on t) t))
+    (should (car (agent-remote--notify-choice)))))
+
+(ert-deftest agent-remote-test-silenced-session-records-nothing ()
+  "The phone gets only the notifications of the sessions that notify."
+  (agent-remote-test--with-notify-sessions '("nt-a" "nt-b")
+    (let ((agent-remote--notifications nil)
+          (agent-remote--notification-seq 0)
+          (agent-remote--notification-waiters nil))
+      (choose :id "nt-a" :on :false)
+      (agent-remote--record-notification "a" "m" (get-buffer "nt-a") t)
+      (agent-remote--record-notification "b" "m" (get-buffer "nt-b") nil)
+      (agent-remote--record-notification "none" "m" nil nil)
+      (should (equal (mapcar (lambda (n) (plist-get n :title))
+                             agent-remote--notifications)
+                     '("none" "b"))))))
+
 (ert-deftest agent-remote-test-connections-are-cleaned-up ()
   "Closed client connections do not accumulate as processes."
   (agent-remote-test--with-server

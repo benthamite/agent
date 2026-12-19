@@ -1,4 +1,5 @@
 """Tests for the phone page's notification bell, with a fake Agents app bridge."""
+import json
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,23 @@ class RemoteNotifyTest(unittest.TestCase):
         cls.browser.close()
         cls.playwright.stop()
 
+    def setUp(self):
+        self.default = True
+        self.off = set()
+        self.posts = []
+        self.fail = False
+
+    def notify(self, body):
+        """Do what Emacs does with a choice, and return the answer."""
+        ids = {s["id"] for s in SESSIONS}
+        if "id" not in body:
+            self.default, self.off = body["on"], set() if body["on"] else set(ids)
+        elif body.get("only"):
+            self.default, self.off = False, ids - {body["id"]}
+        else:
+            (self.off.discard if body["on"] else self.off.add)(body["id"])
+        return {"ok": True, "any": self.off != ids}
+
     def open(self, with_app):
         context = self.browser.new_context(
             viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True)
@@ -62,12 +80,20 @@ class RemoteNotifyTest(unittest.TestCase):
         if url == "http://phone.test/":
             route.fulfill(body=PAGE.read_text(encoding="utf-8"), content_type="text/html")
         elif "/api/sessions" in url:
-            route.fulfill(json={"sessions": SESSIONS})
+            route.fulfill(json={"notify": self.default, "sessions": [
+                dict(s, notify=s["id"] not in self.off) for s in SESSIONS]})
+        elif "/api/notify" in url:
+            body = json.loads(route.request.post_data)
+            self.posts.append(body)
+            if self.fail:
+                route.fulfill(status=500, json={"error": "no"})
+            else:
+                route.fulfill(json=self.notify(body))
         elif "/api/output" in url:
             sid = url.split("id=")[1].split("&")[0]
             name = next(s["name"] for s in SESSIONS if s["id"] == sid)
             route.fulfill(json={"id": sid, "name": name, "state": "waiting",
-                                "output": "screen"})
+                                "notify": sid not in self.off, "output": "screen"})
         elif "/api/history" in url:
             route.fulfill(json={"available": False})
         else:
@@ -84,32 +110,94 @@ class RemoteNotifyTest(unittest.TestCase):
         page = self.open(with_app=False)
         self.assertTrue(self.bell(page, "#list-notify")["hidden"])
         self.assertTrue(self.bell(page, "#notify")["hidden"])
+        self.assertEqual(page.locator(".card-bell").count(), 0)
 
-    def test_bell_cycles_off_visual_sound(self):
+    def tap(self, page, selector):
+        page.click(selector)
+        page.wait_for_timeout(80)
+
+    def cards(self, page):
+        return page.evaluate("""() => [...document.querySelectorAll('.card-bell')].map(
+          (b) => b.classList.contains('on'))""")
+
+    def test_main_bell_cycles_for_all_sessions(self):
         page = self.open(with_app=True)
-        start = self.bell(page, "#list-notify")
-        self.assertFalse(start["hidden"])
-        self.assertFalse(start["on"])
-        self.assertEqual(start["label"], "Notifications off")
-        page.click("#list-notify")
+        self.assertEqual(self.bell(page, "#list-notify")["label"], "Notifications off")
+        self.assertEqual(self.cards(page), [False, False])
+        self.tap(page, "#list-notify")
         visual = self.bell(page, "#list-notify")
-        self.assertTrue(visual["on"])
         self.assertIn("no sound", visual["label"])
-        page.click("#list-notify")
-        sound = self.bell(page, "#notify")
+        self.assertEqual(self.cards(page), [True, True])
+        self.assertEqual(self.posts, [{"on": True}])
+        self.tap(page, "#list-notify")
+        sound = self.bell(page, "#list-notify")
         self.assertIn("and sound", sound["label"])
         self.assertGreater(sound["paths"], visual["paths"])
-        page.click("#list-notify")
+        self.tap(page, "#list-notify")
         self.assertEqual(self.bell(page, "#list-notify")["label"], "Notifications off")
-        self.assertEqual(page.evaluate("appCalls"),
+        self.assertEqual(self.cards(page), [False, False])
+        self.assertEqual(page.evaluate("appCalls.filter((c) => c[0] === 'mode')"),
                          [["mode", "visual"], ["mode", "sound"], ["mode", "off"]])
+
+    def test_session_bell_from_off_turns_on_that_session_alone(self):
+        page = self.open(with_app=True)
+        page.click(".card")
+        page.wait_for_selector("#session-view.active")
+        self.tap(page, "#notify")
+        self.assertTrue(self.bell(page, "#notify")["on"])
+        self.assertEqual(self.posts, [{"id": "s1", "on": True, "only": True}])
+        page.evaluate("history.back()")
+        page.wait_for_selector("#list-view.active")
+        page.wait_for_timeout(80)
+        self.assertEqual(self.cards(page), [True, False])
+        main = self.bell(page, "#list-notify")
+        self.assertEqual((main["on"], main["label"]),
+                         (False, "Notifications on for some sessions"))
+        self.tap(page, "#list-notify")
+        self.assertEqual(self.cards(page), [True, True])
+        self.assertTrue(self.bell(page, "#list-notify")["on"])
+
+    def test_card_bell_silences_one_session_and_does_not_open_it(self):
+        page = self.open(with_app=True)
+        self.tap(page, "#list-notify")
+        self.tap(page, ".card-bell")
+        self.assertEqual(self.cards(page), [False, True])
+        self.assertTrue(page.is_visible("#list-view"))
+        self.assertEqual(page.evaluate("appMode"), "visual")
+        self.tap(page, ".slot:nth-child(2) .card-bell")
+        self.assertEqual(self.cards(page), [False, False])
+        self.assertEqual(page.evaluate("appMode"), "off")
+
+    def test_session_bell_keeps_the_sound_last_chosen(self):
+        page = self.open(with_app=True)
+        for _ in range(3):
+            self.tap(page, "#list-notify")
+        self.tap(page, ".card-bell")
+        self.assertEqual(page.evaluate("appMode"), "sound")
+
+    def test_failed_choice_is_undone(self):
+        page = self.open(with_app=True)
+        self.tap(page, "#list-notify")
+        self.fail = True
+        self.tap(page, ".card-bell")
+        self.assertEqual(self.cards(page), [True, True])
+
+    def test_card_bell_is_at_the_top_right_clear_of_the_text(self):
+        page = self.open(with_app=True)
+        self.assertEqual(page.evaluate("""() => {
+          const box = (s) => document.querySelector(s).getBoundingClientRect();
+          document.querySelector('.name').textContent = 'long name '.repeat(20);
+          const bell = box('.card-bell svg'), card = box('.card'), name = box('.name');
+          const pad = parseFloat(getComputedStyle(document.querySelector('.name')).paddingRight);
+          return [name.right - pad <= bell.left, bell.bottom <= box('.age').top,
+                  bell.top > card.top, bell.right < card.right]; }"""), [True] * 4)
 
     def test_bell_waits_for_permission(self):
         page = self.open(with_app=True)
         page.evaluate("appAsks = true")
         page.click("#list-notify")
         self.assertFalse(self.bell(page, "#list-notify")["on"])
-        page.evaluate("agentNotifyModeChanged('visual')")
+        page.evaluate("appMode = 'visual'; agentNotifyModeChanged('visual')")
         self.assertTrue(self.bell(page, "#list-notify")["on"])
 
     def test_app_hears_the_session_on_show(self):
