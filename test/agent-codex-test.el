@@ -2498,10 +2498,10 @@ session that never restarts would otherwise keep every one of them."
         (progn
           (with-temp-file (expand-file-name "config.toml" home)
             (insert "model = \"gpt-x\"\nmodel_reasoning_effort = \"medium\"\n"))
-          (should (equal (agent-backend-start-defaults 'codex "work" "~/" nil)
+          (should (equal (agent-codex--start-defaults "work" "~/" nil)
                          '(:model "gpt-x" :effort "medium")))
           (let ((codex-reasoning-effort "low"))
-            (should (equal (agent-backend-start-defaults 'codex "work" "~/" "gpt-y")
+            (should (equal (agent-codex--start-defaults "work" "~/" "gpt-y")
                            '(:model "gpt-y" :effort "low")))))
       (delete-directory home t))))
 

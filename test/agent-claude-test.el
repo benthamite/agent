@@ -4057,7 +4057,7 @@ project's settings come before the account's."
           (append '("ANTHROPIC_MODEL" "CLAUDE_CODE_EFFORT_LEVEL")
                   process-environment)))
     (cl-flet ((defaults (model)
-                (agent-backend-start-defaults 'claude-code "work" project model)))
+                (agent-claude--start-defaults "work" project model)))
       (unwind-protect
           (progn
             (make-directory home t)
