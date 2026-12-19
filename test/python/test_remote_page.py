@@ -462,7 +462,7 @@ class RemotePageTest(unittest.TestCase):
         names = self.page.evaluate("""() => ["Opus 5.5", "Fable 5.2 (1M context)",
           "gpt-6.2-sol", "", null].map((model) =>
             summary({ ...listSessions[0], model }).querySelector('.model').textContent)""")
-        self.assertEqual(names, ["Opus", "Fable", "6.2-sol", "claude", "claude"])
+        self.assertEqual(names, ["Opus 5.5", "Fable 5.2", "gpt-6.2-sol", "claude", "claude"])
 
     def long_press(self, selector):
         box = self.page.locator(selector).first.bounding_box()
