@@ -472,6 +472,9 @@ nothing if the timer is already running."
 (defvar agent-usage-buffer-name "*agent-usage*"
   "Name of the buffer listing account usage.")
 
+(defconst agent-usage--week-seconds (* 7 24 60 60.0)
+  "Length of the weekly usage window in seconds.")
+
 (defvar agent-usage--pending-refresh 0
   "Fetches started by `agent-usage-refresh' that have not reported yet.")
 
@@ -490,8 +493,8 @@ nothing if the timer is already running."
   (setq tabulated-list-format
         [("Backend" 12 t) ("Account" 12 t) ("Pool" 10 t)
          ("Session" 8 nil :right-align t) ("Weekly" 8 nil :right-align t)
-         ("Weekly reset" 18 nil) ("Limited" 8 nil) ("Age" 8 nil)
-         ("Status" 0 nil)])
+         ("Target" 8 nil :right-align t) ("Weekly reset" 18 nil)
+         ("Limited" 8 nil) ("Age" 8 nil) ("Status" 0 nil)])
   (setq tabulated-list-padding 1)
   (tabulated-list-init-header))
 
@@ -575,6 +578,10 @@ no longer describes the current window."
                    (agent-usage--window-pct usage :weekly-pct :weekly-reset)
                    data-face)
                   (agent-usage--face
+                   (agent-usage--pct
+                    (agent-usage--weekly-target (plist-get usage :weekly-reset)))
+                   data-face)
+                  (agent-usage--face
                    (agent-usage--reset (plist-get usage :weekly-reset))
                    data-face)
                   (agent-usage--face (if (plist-get usage :limited) "yes" "")
@@ -593,6 +600,17 @@ no longer describes the current window."
     (if (and (numberp reset) (< reset (float-time)))
         "-"
       (agent-usage--pct (plist-get usage pct-key)))))
+
+(defun agent-usage--weekly-target (reset)
+  "Return the percentage of the weekly window ending at RESET now elapsed.
+This is the usage to expect by now if it grows linearly and reaches
+100% at RESET, a time in float seconds.  Return nil when RESET is
+unknown, has passed, or is more than a week away.  An hour's excess
+counts as a window just begun, since the server's clock may differ."
+  (when (numberp reset)
+    (let ((remaining (- reset (float-time))))
+      (when (<= 0 remaining (+ agent-usage--week-seconds 3600))
+        (max 0.0 (* 100 (- 1 (/ remaining agent-usage--week-seconds))))))))
 
 (defun agent-usage--pct (value)
   "Return VALUE as a percentage string, or a dash when unknown."

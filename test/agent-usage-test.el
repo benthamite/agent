@@ -308,8 +308,36 @@
         (should (equal (aref row 2) "p"))
         (should (equal (aref row 3) "12%"))
         (should (equal (aref row 4) "100%"))
-        (should (equal (aref row 6) "yes"))
-        (should (equal (aref row 7) "now"))))))
+        (should (equal (aref row 7) "yes"))
+        (should (equal (aref row 8) "now"))))))
+
+(ert-deftest agent-usage-test-weekly-target ()
+  "Give the elapsed share of the week, or nil without a usable reset."
+  (cl-letf (((symbol-function 'float-time) (lambda (&rest _) 1000000.0)))
+    (let ((day 86400))
+      (pcase-dolist (`(,remaining . ,target)
+                     `((0 . 100.0) (,(* 3.5 day) . 50.0) (,(* 7 day) . 0.0)
+                       (,(+ (* 7 day) 60) . 0.0)))
+        (should (= (agent-usage--weekly-target (+ 1000000.0 remaining))
+                   target)))
+      (should-not (agent-usage--weekly-target nil))
+      (should-not (agent-usage--weekly-target 999999.0))
+      (should-not (agent-usage--weekly-target (+ 1000000.0 (* 30 day)))))))
+
+(ert-deftest agent-usage-test-entry-shows-target-after-weekly ()
+  "Show the target in its own column, right after the weekly percentage."
+  (agent-usage-test--with-store
+    (agent-usage-test--with-backend (list)
+      (agent-usage-record 'stub "a"
+                          (list :weekly-pct 30.0
+                                :weekly-reset (+ (float-time) (* 3.5 86400))))
+      (let ((row (cadr (agent-usage--entry 'stub "a"))))
+        (should (equal (aref row 4) "30%"))
+        (should (equal (aref row 5) "50%"))
+        (with-temp-buffer
+          (agent-usage-mode)
+          (should (equal (car (aref tabulated-list-format 5)) "Target"))
+          (should (= (length tabulated-list-format) (length row))))))))
 
 (ert-deftest agent-usage-test-entry-without-reading ()
   "Render dashes for an account that has never been polled."
@@ -318,8 +346,8 @@
       (let ((row (cadr (agent-usage--entry 'stub nil))))
         (should (equal (aref row 1) "default"))
         (should (equal (aref row 3) "-"))
-        (should (equal (aref row 6) ""))
-        (should (equal (aref row 7) "-"))))))
+        (should (equal (aref row 7) ""))
+        (should (equal (aref row 8) "-"))))))
 
 (ert-deftest agent-usage-test-entry-marks-stale-reading-and-error ()
   "Fade a stale reading, drop windows that have reset, and show the error."
@@ -337,11 +365,12 @@
           (should (equal (aref row 3) "0%"))
           (should (eq (get-text-property 0 'face (aref row 3)) 'shadow))
           (should (equal (aref row 4) "-"))
-          (should (equal (aref row 5) ""))
-          (should (equal (aref row 7) "1d"))
-          (should (eq (get-text-property 0 'face (aref row 7)) 'warning))
+          (should (equal (aref row 5) "-"))
+          (should (equal (aref row 6) ""))
+          (should (equal (aref row 8) "1d"))
+          (should (eq (get-text-property 0 'face (aref row 8)) 'warning))
           (should (string-prefix-p "rate-limited (HTTP 429); retry "
-                                   (aref row 8))))))))
+                                   (aref row 9))))))))
 
 (ert-deftest agent-usage-test-age-buckets ()
   "Format ages in minutes, hours, and days."
