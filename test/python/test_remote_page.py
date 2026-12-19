@@ -355,19 +355,37 @@ class RemotePageTest(unittest.TestCase):
         self.assertEqual(
             self.page.evaluate("document.getElementById('output').scrollTop"), 0)
 
-    def test_arrows_fit_beside_the_bell_and_the_status(self):
-        self.page.evaluate("""() => { const b = document.getElementById('notify');
+    def test_header_is_a_title_bar_over_a_toolbar(self):
+        self.page.evaluate("""() => { renderSessionHead({ name: 'a long name '.repeat(9),
+            project: 'project', account: 'account', state: 'busy' });
+          const b = document.getElementById('notify');
           b.hidden = false;
           b.innerHTML = '<svg viewBox="0 0 24 24"></svg>';
           showSessionTrouble('Offline'); }""")
-        for width in (390, 360):
+        for width in (390, 360, 320):
             self.page.set_viewport_size({"width": width, "height": 780})
             with self.subTest(width):
-                self.assertLessEqual(self.page.evaluate(
-                    "document.getElementById('session-status')"
-                    ".getBoundingClientRect().right"), width - 12)
-                self.assertLess(self.page.evaluate(
-                    "document.querySelector('.actions-bar').offsetHeight"), 36)
+                boxes = self.page.evaluate("""() => Object.fromEntries(
+                  ['back', 'session-title', 'session-status', 'previous-prompt', 'next-prompt',
+                   'new', 'restart', 'exit', 'notify'].map((id) => {
+                    const r = document.getElementById(id).getBoundingClientRect();
+                    return [id, { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+                                  width: r.width, height: r.height }]; }))""")
+                back = boxes["back"]
+                self.assertEqual((back["left"], back["top"]), (0, 0))
+                self.assertGreaterEqual(min(back["width"], back["height"]), 56)
+                tools = ["previous-prompt", "next-prompt", "new", "restart", "exit", "notify"]
+                for row in (["back", "session-title", "session-status"], tools):
+                    for one, other in zip(row, row[1:]):
+                        self.assertLessEqual(boxes[one]["right"], boxes[other]["left"] + 0.5)
+                    self.assertLessEqual(boxes[row[-1]]["right"], width + 0.5)
+                for tool in tools:
+                    self.assertGreaterEqual(boxes[tool]["top"], back["bottom"])
+                    self.assertGreaterEqual(min(boxes[tool]["width"], boxes[tool]["height"]), 44)
+
+    def test_back_button_returns_to_the_list(self):
+        self.page.click("#back")
+        self.page.wait_for_selector("#list-view.active")
 
     def long_press(self, selector):
         box = self.page.locator(selector).first.bounding_box()
@@ -635,20 +653,24 @@ class RemotePageTest(unittest.TestCase):
         self.assertEqual(len({c["width"] for c in cards}), 1)
         self.assertTrue(all(c["between"] for c in cards))
 
-    def test_open_session_is_headed_by_its_card(self):
-        head = """() => { const el = $('session-card'); return {
-          html: el.innerHTML, className: el.className, status: $('session-status').textContent }; }"""
+    def test_open_session_is_headed_by_its_summary(self):
+        head = """() => ({ html: $('session-title').innerHTML,
+          className: $('session-head').className, status: $('session-status').textContent,
+          line: getComputedStyle($('session-head')).borderBottomColor })"""
         session = {"name": "p:fix", "project": "p", "account": "b", "effort": "high",
                    "fast": True, "changed": 0}
         for state in ("waiting", "background-waiting", "busy", "unknown"):
             self.poll(dict(output(state=state), **session))
             shown = self.page.evaluate(head)
             listed = self.page.evaluate(
-                "(s) => { const el = card(s); return { html: el.innerHTML, className: el.className }; }",
+                """(s) => { const el = card(s); document.body.append(el);
+                  const line = getComputedStyle(el).borderLeftColor; el.remove();
+                  return { html: el.innerHTML, line,
+                           className: el.className.replace('card ', '') }; }""",
                 dict(SESSION, state=state, **session))
             self.assertEqual(shown, dict(listed, status=""))
             self.assertIn(state, shown["className"])
-        self.assertEqual(self.text("#session-card .name"), "fix")
+        self.assertEqual(self.text("#session-title .name"), "fix")
         self.assertEqual(self.page.evaluate("document.querySelectorAll('.badge').length"), 0)
         self.page.click("#exit")
         self.assertEqual(self.text("#exit-note"), "p:fix")
@@ -660,29 +682,20 @@ class RemotePageTest(unittest.TestCase):
         self.page.evaluate("window.down = true")
         self.poll()
         self.assertEqual(self.text("#session-status"), "Offline")
-        self.assertNotIn("busy", self.page.evaluate("$('session-card').className"))
-        self.assertEqual(self.text("#session-card .name"), "fixture")
+        self.assertNotIn("busy", self.page.evaluate("$('session-head').className"))
+        self.assertEqual(self.text("#session-title .name"), "fixture")
         self.page.evaluate("window.down = false")
         self.poll()
         self.assertEqual(self.text("#session-status"), "")
-        self.assertIn("busy", self.page.evaluate("$('session-card').className"))
+        self.assertIn("busy", self.page.evaluate("$('session-head').className"))
 
     def test_names_have_the_whole_first_row(self):
-        rows = self.page.evaluate("""() => {
+        card = self.page.evaluate("""() => {
           const box = (el) => el.getBoundingClientRect();
-          const header = { card: box($('session-card')), new: box($('new')),
-                           name: box(document.querySelector('#session-card .name')) };
           show('list-view');
           const c = document.querySelector('.card');
-          const card = { name: box(c.querySelector('.name')),
-                         age: box(c.querySelector('.age')), card: box(c) };
-          return { header, card }; }""")
-        header, card = rows["header"], rows["card"]
-        self.assertGreaterEqual(header["new"]["top"], header["card"]["bottom"])
-        self.assertEqual((header["card"]["left"], header["card"]["width"]),
-                         (card["card"]["left"], card["card"]["width"]))
-        self.assertEqual((header["name"]["left"], header["name"]["width"]),
-                         (card["name"]["left"], card["name"]["width"]))
+          return { name: box(c.querySelector('.name')),
+                   age: box(c.querySelector('.age')), card: box(c) }; }""")
         self.assertGreaterEqual(card["age"]["top"], card["name"]["bottom"])
         self.assertGreater(card["name"]["width"], card["card"]["width"] * 0.8)
 

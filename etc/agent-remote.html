@@ -9,7 +9,7 @@
     --bg: #111418; --panel: #1b2027; --panel-2: #232a33; --text: #e6e9ee;
     --muted: #8b95a3; --line: #2c3440; --accent: #4c8dff;
     --waiting: #3fb950; --busy: #f85149; --bg-waiting: #b58a3c; --unknown: #6b7480;
-    --error: #ff6b6b;
+    --error: #ff6b6b; --state: var(--unknown);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
@@ -42,54 +42,56 @@
   .slot.armed.swipe-right .reveal { background: var(--error); color: #1a1200; }
   .card { position: relative; display: flex; align-items: center; gap: 12px;
     width: 100%; text-align: left; background: var(--panel); border-radius: 14px;
-    padding: 16px 14px; --state: var(--unknown);
+    padding: 16px 14px;
     border-left: 6px solid var(--state); min-height: 72px; }
   .card.settling { transition: transform .15s; }
   .card:active { background: var(--panel-2); }
-  .card.waiting { --state: var(--waiting); }
-  .card.background-waiting { --state: var(--bg-waiting); }
-  .card.busy { --state: var(--busy); }
+  /* The state of a card, or of the open session's header. */
+  .waiting { --state: var(--waiting); }
+  .background-waiting { --state: var(--bg-waiting); }
+  .busy { --state: var(--busy); }
   /* A snoozed card is dimmed, not drained: its state still shows in color.
      The stripe is mixed into the panel as far as the opacity fades the rest. */
   .card.snoozed { border-left-color: color-mix(in srgb, var(--state) 55%, var(--panel)); }
-  .card.snoozed .main { opacity: .55; }
-  .card .main { flex: 1; min-width: 0; }
-  .card .name { font-size: 17px; font-weight: 600; overflow: hidden;
+  .snoozed .summary { opacity: .55; }
+  /* What a card and the open session's header both say of a session. */
+  .summary { flex: 1; min-width: 0; }
+  .summary .name { font-size: 17px; font-weight: 600; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
   /* The stripe's color is the only sign of the state, so the second row has
      room for the account and the time at its right end.  The time has one
      width on every card, so the accounts beside it end at one edge. */
-  .card .details { display: flex; align-items: center; gap: 8px; margin-top: 4px;
+  .summary .details { display: flex; align-items: center; gap: 8px; margin-top: 4px;
     min-height: 18px; }
   /* The project, in a color of its own, to be found at a glance. */
-  .card .meta { flex: 1; min-width: 0; font-size: 15px; font-weight: 600;
+  .summary .meta { flex: 1; min-width: 0; font-size: 15px; font-weight: 600;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card .account { flex: 0 1 auto; max-width: 50%; font-size: 13px;
+  .summary .account { flex: 0 1 auto; max-width: 50%; font-size: 13px;
     color: var(--muted); overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; }
-  .card .age { flex: none; min-width: 4.5ch; text-align: right;
+  .summary .age { flex: none; min-width: 4.5ch; text-align: right;
     font-size: 13px; color: var(--muted);
     font-variant-numeric: tabular-nums; }
-  .card .icon { flex: none; width: 18px; height: 18px; }
+  .summary .icon { flex: none; width: 18px; height: 18px; }
   /* The effort: a stack of bars lit from the bottom up.  They share their left
      edge and sweep out to the right, like a rev counter.  The stack keeps its
      width when the effort is not known. */
-  .card .effort { flex: none; width: 16px; display: flex; gap: 1px;
+  .summary .effort { flex: none; width: 16px; display: flex; gap: 1px;
     flex-direction: column-reverse; align-items: flex-start; }
-  .card .effort i { height: 2px; border-radius: 1px; background: #3d4754; }
+  .summary .effort i { height: 2px; border-radius: 1px; background: #3d4754; }
   /* The colors run from cool to hot, clear of the green, amber and red that
      tell the state. */
-  .card .effort i.lit:nth-child(1) { background: #4c8dff; }
-  .card .effort i.lit:nth-child(2) { background: #7f7bff; }
-  .card .effort i.lit:nth-child(3) { background: #b06bf5; }
-  .card .effort i.lit:nth-child(4) { background: #e05fd0; }
-  .card .effort i.lit:nth-child(5) { background: #ff5f9e; }
+  .summary .effort i.lit:nth-child(1) { background: #4c8dff; }
+  .summary .effort i.lit:nth-child(2) { background: #7f7bff; }
+  .summary .effort i.lit:nth-child(3) { background: #b06bf5; }
+  .summary .effort i.lit:nth-child(4) { background: #e05fd0; }
+  .summary .effort i.lit:nth-child(5) { background: #ff5f9e; }
   /* Fast mode: a bolt, lit while it is on.  Its place stays when the mode is
      not known. */
-  .card .fast { flex: none; width: 10px; height: 14px; color: #3d4754; }
-  .card .fast.on { color: #ffd43b; }
-  .card .fast svg { width: 100%; height: 100%; display: block; }
-  .card .icon svg { width: 100%; height: 100%; display: block; }
+  .summary .fast { flex: none; width: 10px; height: 14px; color: #3d4754; }
+  .summary .fast.on { color: #ffd43b; }
+  .summary .fast svg { width: 100%; height: 100%; display: block; }
+  .summary .icon svg { width: 100%; height: 100%; display: block; }
   .empty { color: var(--muted); text-align: center; margin-top: 40px; }
   /* Scroll anchoring would double the correction loadOlder makes. */
   #output { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none;
@@ -207,26 +209,34 @@
   .send { height: 44px; padding: 0 18px; border-radius: 12px;
     background: var(--accent); color: #fff; font-weight: 600; }
   .send:disabled { opacity: .5; }
-  /* An open session is headed by its card, where the list has it, only less
-     tall, and by a row of buttons. */
-  #session-head { flex-direction: column; align-items: stretch; gap: 8px;
-    padding: 8px 12px; background: var(--bg); }
-  #session-card { min-height: 0; padding: 10px 14px; }
-  #session-card:active { background: var(--panel); }
-  .actions-bar { display: flex; align-items: stretch; gap: 4px; }
-  .actions-bar .toggle { padding: 5px 8px; }
-  .actions-bar .back { font-size: 18px; line-height: 1; }
-  #session-status { margin-left: auto; align-self: center; }
+  /* An open session is headed by one panel: a title bar with the way back,
+     and a toolbar.  The line under it has the color of the state. */
+  #session-head { flex-direction: column; align-items: stretch; gap: 0;
+    padding: 0; border-bottom: 3px solid var(--state); }
+  .title-bar { display: flex; align-items: center; min-height: 60px;
+    padding-right: 14px; }
+  #back { flex: 0 0 56px; align-self: stretch; display: flex; align-items: center;
+    justify-content: center; background: none; }
+  #back svg { width: 26px; height: 26px; display: block; }
+  #session-title { flex: 1; min-width: 0; display: flex; }
+  #session-status { flex: none; margin-left: 10px; }
+  #session-status:empty { display: none; }
+  .toolbar { display: flex; border-top: 1px solid var(--line); }
+  .toolbar button { flex: 1 1 auto; min-width: 44px; height: 44px; padding: 0 6px;
+    display: flex; align-items: center; justify-content: center;
+    background: none; font-size: 14px; }
+  .toolbar button[hidden] { display: none; }
+  .toolbar button:active, #back:active { background: var(--panel-2); }
+  .toolbar .danger { color: var(--error); }
+  .toolbar .bell.on { color: var(--accent); }
+  .toolbar svg { width: 20px; height: 20px; display: block; }
+  .toolbar .jump:disabled { opacity: .4; }
   .toggle { background: var(--panel-2); border-radius: 10px; padding: 8px 9px;
     font-size: 13px; }
-  .toggle.danger { color: var(--error); }
   .toggle.bell { display: flex; align-items: center; justify-content: center; }
   .toggle.bell[hidden] { display: none; }
   .toggle.bell.on { color: var(--accent); }
   .toggle.bell svg { width: 16px; height: 16px; display: block; }
-  .toggle.jump { display: flex; align-items: center; justify-content: center; }
-  .toggle.jump svg { width: 16px; height: 16px; display: block; }
-  .toggle.jump:disabled { opacity: .4; }
   /* Only a transcript tells the prompts apart. */
   #session-view:not(.transcript) .jump { display: none; }
   .list-tools { gap: 8px; font-size: 13px; }
@@ -324,20 +334,24 @@
 
 <section id="session-view" class="view">
   <header id="session-head">
-    <div id="session-card" class="card"></div>
-    <div class="actions-bar">
-      <button class="toggle back" id="back" aria-label="Back">‹</button>
-      <button class="toggle" id="new">New</button>
-      <button class="toggle" id="restart">Restart</button>
-      <button class="toggle danger" id="exit">Exit</button>
-      <button class="toggle bell" id="notify" hidden></button>
-      <button class="toggle jump" id="previous-prompt" aria-label="Previous prompt" title="Previous prompt"><svg
+    <div class="title-bar">
+      <button id="back" aria-label="Back to the sessions" title="Back to the sessions"><svg
+        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div id="session-title"></div>
+      <span id="session-status" class="status"></span>
+    </div>
+    <div class="toolbar">
+      <button class="jump" id="previous-prompt" aria-label="Previous prompt" title="Previous prompt"><svg
         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
         stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
-      <button class="toggle jump" id="next-prompt" aria-label="Next prompt" title="Next prompt"><svg
+      <button class="jump" id="next-prompt" aria-label="Next prompt" title="Next prompt"><svg
         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
         stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
-      <span id="session-status" class="status"></span>
+      <button id="new">New</button>
+      <button id="restart">Restart</button>
+      <button class="danger" id="exit">Exit</button>
+      <button class="bell" id="notify" hidden></button>
     </div>
   </header>
   <div id="conversation">
@@ -777,7 +791,8 @@ function fastMark(fast) {
 
 function card(s) {
   const button = document.createElement("button");
-  fillCard(button, s);
+  button.className = "card " + stateClasses(s);
+  button.append(summary(s));
   button.addEventListener("click", () => openSession(s));
   return button;
 }
@@ -790,11 +805,15 @@ function projectColor(project) {
   return `hsl(${hue} 70% 72%)`;
 }
 
-// Draw session S as a card in EL: in the list, or above the open session.
-function fillCard(el, s) {
-  el.className = "card " + (s.state || "unknown") + (s.snoozed ? " snoozed" : "");
-  const main = document.createElement("div");
-  main.className = "main";
+function stateClasses(s) {
+  return (s.state || "unknown") + (s.snoozed ? " snoozed" : "");
+}
+
+// The two lines that tell of session S, on its card in the list and in the
+// header of the open session.
+function summary(s) {
+  const el = document.createElement("div");
+  el.className = "summary";
   const name = document.createElement("div");
   name.className = "name";
   name.append(nameInProject(s));
@@ -819,21 +838,22 @@ function fillCard(el, s) {
   time.className = "age";
   time.textContent = age(s.prompted);
   details.append(effortBars(s.effort), fastMark(s.fast), meta, account, time);
-  main.append(name, details);
-  el.replaceChildren(main);
+  el.append(name, details);
+  return el;
 }
 
-// Head the open session with its card.  S may have no more than a name, until
+// Head the open session with its summary.  S may have no more than a name, until
 // the first refresh tells the rest.
 function renderSessionHead(s) {
   currentName = s.name;
-  fillCard($("session-card"), s);
+  $("session-head").className = stateClasses(s);
+  $("session-title").replaceChildren(summary(s));
   setStatus("session-status", "");
 }
 
 // Say that the open session went out of reach: its state is not known then.
 function showSessionTrouble(text) {
-  $("session-card").classList.remove("waiting", "background-waiting", "busy");
+  $("session-head").classList.remove("waiting", "background-waiting", "busy");
   setStatus("session-status", text, true);
 }
 

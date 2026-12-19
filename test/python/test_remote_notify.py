@@ -127,7 +127,7 @@ class RemoteNotifyTest(unittest.TestCase):
         page.wait_for_selector("#session-view.active")
         self.assertEqual(page.evaluate("current"), "s2")
         page.evaluate("agentOpenSession('s1', 'one')")
-        page.wait_for_function("document.querySelector('#session-card .name').textContent === 'one'")
+        page.wait_for_function("document.querySelector('#session-title .name').textContent === 'one'")
         self.assertEqual(page.evaluate("current"), "s1")
         # Opening one session over another replaces it, so Back reaches the list.
         page.evaluate("history.back()")
