@@ -371,6 +371,8 @@ RESPONSE is bound to a function returning the text received so far."
                    ((symbol-function 'agent--detect-backend) (lambda (_) 'claude))
                    ((symbol-function 'agent--session-account-name)
                     (lambda (_) "personal"))
+                   ((symbol-function 'agent-remote--model)
+                    (lambda (_) "Opus 5.5"))
                    ((symbol-function 'agent-remote--effort)
                     (lambda (_) "high"))
                    ((symbol-function 'agent-remote--fast-mode)
@@ -1472,6 +1474,45 @@ Filing is asynchronous, so the response waits for it."
                        200))
             (should (eq snoozed (eq wanted t)))))
         (should (equal calls (list (list buffer nil) (list buffer nil))))))))
+
+(ert-deftest agent-remote-test-settings-are-listed-and-changed ()
+  "The settings endpoint lists a session's choices and changes one."
+  (agent-remote-test--with-session buffer
+    (let (changes)
+      (cl-letf (((symbol-function 'agent-session-settings)
+                 (lambda (_) (list :models '(("opus" . "Opus") ("fable" . "Fable"))
+                                   :model "opus" :efforts '("low" "high"))))
+                ((symbol-function 'agent-change-session-setting)
+                 (lambda (&rest change)
+                   (when (equal (nth 2 change) "bad") (user-error "Refused"))
+                   (push change changes))))
+        (agent-remote-test--with-server
+          (let ((listed (agent-remote-test--json
+                         (agent-remote-test--http
+                          "GET" (concat "/api/settings?id="
+                                        (url-hexify-string (buffer-name buffer)))))))
+            (should (equal (alist-get 'models listed)
+                           '(((name . "opus") (label . "Opus"))
+                             ((name . "fable") (label . "Fable")))))
+            (should (equal (alist-get 'efforts listed) '("low" "high")))
+            (should (equal (alist-get 'modelName listed) "Opus 5.5"))
+            (should (eq (alist-get 'locked listed) :null)))
+          (pcase-dolist (`(,setting ,value ,status)
+                         '(("model" "fable" 200) ("effort" "low" 200)
+                           ("fast" t 200) ("fast" :false 200)
+                           ("model" "bad" 400) ("other" "x" 400)))
+            (should (= status
+                       (agent-remote-test--status
+                        (agent-remote-test--http
+                         "POST" "/api/settings"
+                         (json-serialize (list :id (buffer-name buffer)
+                                               :setting setting :value value))
+                         '("X-Agent-Remote: 1"))))))
+          (should (equal (reverse changes)
+                         (list (list buffer 'model "fable")
+                               (list buffer 'effort "low")
+                               (list buffer 'fast t)
+                               (list buffer 'fast nil)))))))))
 
 (ert-deftest agent-remote-test-connections-are-cleaned-up ()
   "Closed client connections do not accumulate as processes."

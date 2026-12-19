@@ -1667,6 +1667,53 @@ there is waited for, up to TRIES more times."
           (setq agent-claude--requested-effort
                 (cons target (agent-claude-status-effort)))))))))
 
+(cl-defmethod agent-backend-session-settings ((_backend (eql 'claude-code)) buffer)
+  "Return what Claude session BUFFER's settings can be changed to.
+The plist is as the generic function describes it."
+  (list :models (mapcar (lambda (model) (cons model (capitalize model)))
+                        agent-claude-models)
+        :model (agent-claude--offered-model buffer)
+        :efforts agent-claude-effort-levels
+        :note "The model, and any effort but max, also becomes the default \
+for new sessions."
+        :fast-note "On a subscription, fast mode is paid from usage credits. \
+Turning it on mid-conversation bills the conversation so far again, at fast \
+rates. On a model without it, it switches to Opus."))
+
+(defun agent-claude--offered-model (buffer)
+  "Return the one of `agent-claude-models' session BUFFER runs, or nil.
+The status line reports a full name, such as \"claude-opus-5-5\", for a
+model offered by its alias, \"opus\"."
+  (when-let* ((id (with-current-buffer buffer
+                    (plist-get (plist-get agent-claude--status-data :model)
+                               :id))))
+    (or (car (member id agent-claude-models))
+        (seq-find (lambda (model)
+                    (string-match-p (format "\\`claude-%s\\(?:-\\|\\'\\)"
+                                            (regexp-quote model))
+                                    id))
+                  agent-claude-models))))
+
+(cl-defmethod agent-backend-change-setting ((_backend (eql 'claude-code))
+                                            buffer setting value)
+  "Change SETTING of Claude session BUFFER to VALUE.
+Submit the CLI's own command, which it runs at once, and refuse while
+the screen shows a dialog or the input box holds text, which the command
+would be typed into."
+  (when-let* ((refusal (agent-send-refusal buffer)))
+    (user-error "Not changed: %s" refusal))
+  (agent-claude-submit-command
+   (pcase setting
+     ('model (concat "/model " value))
+     ('effort (concat "/effort " value))
+     ('fast (if value "/fast on" "/fast off")))
+   buffer)
+  (when (eq setting 'effort)
+    (with-current-buffer buffer
+      (setq agent-claude--pending-effort nil
+            agent-claude--requested-effort
+            (cons value (agent-claude-status-effort))))))
+
 (defun agent-claude-status-cost ()
   "Return the total session cost in USD from the status data."
   (when-let* ((cost (plist-get agent-claude--status-data :cost)))

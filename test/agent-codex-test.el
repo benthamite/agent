@@ -2488,6 +2488,38 @@ session that never restarts would otherwise keep every one of them."
                      (("work" :home 1)) (("work" :home "~/work" :pool 1))))
       (should-not (widget-apply type :match value)))))
 
+(ert-deftest agent-codex-test-change-setting ()
+  "A model keeps the effort if it has it, and fast mode is only toggled."
+  (with-temp-buffer
+    (setq major-mode 'codex-app-server-mode)
+    (let ((fast nil) calls)
+      (cl-letf (((symbol-function 'agent-codex--efforts)
+                 (lambda (model)
+                   (if (equal model "small") '("low" "medium")
+                     '("low" "medium" "high"))))
+                ((symbol-function 'agent-codex-status-model) (lambda () "big"))
+                ((symbol-function 'agent-codex-status-effort) (lambda () "high"))
+                ((symbol-function 'agent-codex-fast-p) (lambda () fast))
+                ((symbol-function 'agent-codex--step-effort)
+                 (lambda (_ delta) (push delta calls)))
+                ((symbol-function 'codex--app-server-toggle-fast-mode)
+                 (lambda () (push 'toggle calls)))
+                ((symbol-function 'codex--app-server-apply-model)
+                 (lambda (model effort)
+                   (push (cons (alist-get 'model model) effort) calls))))
+        (pcase-dolist (`(,setting . ,value)
+                       '((model . "small") (model . "big") (effort . "low")
+                         (effort . "high") (fast) (fast . t)))
+          (agent-backend-change-setting 'codex (current-buffer) setting value))
+        (should (equal (reverse calls)
+                       '(("small" . "low") ("big" . "high") -2 toggle)))))))
+
+(ert-deftest agent-codex-test-terminal-settings-are-locked ()
+  "A Codex session in a terminal says why it cannot be changed."
+  (with-temp-buffer
+    (should (plist-get (agent-backend-session-settings 'codex (current-buffer))
+                       :locked))))
+
 (ert-deftest agent-codex-test-start-defaults-are-the-accounts ()
   "The defaults are the account's config, behind the options of codex.el."
   (let* ((home (make-temp-file "agent-codex-defaults-" t))

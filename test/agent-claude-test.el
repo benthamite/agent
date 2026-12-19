@@ -1439,6 +1439,37 @@ do not run; `submit' stands for the delayed submission."
     (should-not sent)
     (should-not agent-claude--pending-effort)))
 
+(ert-deftest agent-claude-test-change-setting-submits-the-command ()
+  "Each setting is changed by the CLI's own command."
+  (agent-claude-test--with-effort-session "medium" ""
+    (cl-letf (((symbol-function 'agent-send-refusal) #'ignore))
+      (agent-backend-change-setting 'claude-code (current-buffer) 'model "opus")
+      (agent-backend-change-setting 'claude-code (current-buffer) 'effort "max")
+      (should (equal (agent-claude--current-effort) "max"))
+      (agent-backend-change-setting 'claude-code (current-buffer) 'fast t)
+      (agent-backend-change-setting 'claude-code (current-buffer) 'fast nil)
+      (should (equal (reverse sent)
+                     '("/model opus" "/effort max" "/fast on" "/fast off"))))))
+
+(ert-deftest agent-claude-test-change-setting-refuses-a-dialog ()
+  "Nothing is typed into a session that would take it as keystrokes."
+  (agent-claude-test--with-effort-session "medium" ""
+    (cl-letf (((symbol-function 'agent-send-refusal)
+               (lambda (_) "a dialog is open")))
+      (should-error (agent-backend-change-setting 'claude-code (current-buffer) 'effort "max")
+                    :type 'user-error)
+      (should-not sent)
+      (should (equal (agent-claude--current-effort) "medium")))))
+
+(ert-deftest agent-claude-test-offered-model-matches-the-reported-one ()
+  "The model the status line names is found among those offered."
+  (with-temp-buffer
+    (pcase-dolist (`(,id ,offered)
+                   '(("claude-opus-5-5" "opus") ("claude-fable-5-2[1m]" "fable")
+                     ("claude-other-1" nil) (nil nil)))
+      (setq-local agent-claude--status-data (list :model (list :id id)))
+      (should (equal (agent-claude--offered-model (current-buffer)) offered)))))
+
 (ert-deftest agent-claude-test-status-cost-present ()
   "Return total_cost_usd when cost data is present."
   (let ((agent-claude--status-data

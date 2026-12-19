@@ -4080,6 +4080,50 @@ The current buffer must be a session buffer whose backend registers
                                    (agent-backend-label backend)))))
     (funcall function buffer delta)))
 
+;;;; Settings of a running session
+
+;; These are generic functions and not backend slots because a running
+;; Emacs cannot load a struct whose slots changed.
+
+(cl-defgeneric agent-backend-session-settings (_backend _buffer)
+  "Return what session BUFFER's settings can be changed to, or nil.
+BACKEND is the backend's name, on which methods specialize.  The result
+is a plist of `:models', an alist of each name to choose by to the name
+to show; `:model', the one of those names in use; `:efforts', the
+levels, lowest first; `:locked', why none of them can be changed, or
+nil; and `:note' and `:fast-note', what the user should know before a
+change, or nil.  Nil stands for a backend that cannot change them."
+  nil)
+
+(cl-defgeneric agent-backend-change-setting (backend buffer setting value)
+  "Change SETTING of session BUFFER to VALUE.
+BACKEND is the backend's name, on which methods specialize.  SETTING and
+VALUE are as `agent-change-session-setting' takes them, which calls this
+after checking them.  Signal a `user-error' when the change cannot be
+made.")
+
+(defun agent-session-settings (buffer)
+  "Return what session BUFFER's settings can be changed to, or nil.
+The plist is as `agent-backend-session-settings' describes it."
+  (agent-backend-session-settings (agent--detect-backend buffer) buffer))
+
+(defun agent-change-session-setting (buffer setting value)
+  "Change SETTING of the running session BUFFER to VALUE.
+SETTING is `model', `effort' or `fast'.  VALUE is a name or a level that
+`agent-session-settings' lists, or, for `fast', non-nil to turn fast mode
+on.  Signal a `user-error' when the session cannot change it now."
+  (let ((settings (or (agent-session-settings buffer)
+                      (user-error "This session's settings cannot be changed"))))
+    (when-let* ((reason (plist-get settings :locked)))
+      (user-error "%s" reason))
+    (unless (pcase setting
+              ('model (assoc value (plist-get settings :models)))
+              ('effort (member value (plist-get settings :efforts)))
+              ('fast t))
+      (user-error "Cannot set %s to %s" setting value))
+    (agent-backend-change-setting (agent--detect-backend buffer)
+                                  buffer setting value)))
+
 ;;;; Screen text
 
 (defun agent-screen-tail (buffer lines)

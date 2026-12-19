@@ -58,6 +58,14 @@ class RemotePageTest(unittest.TestCase):
         self.keys = []
         self.sent = []
         self.sessions = [SESSION]
+        self.settings = {"models": [{"name": "opus", "label": "Opus"},
+                                    {"name": "fable", "label": "Fable"}],
+                         "model": "opus", "modelName": "Opus 5.5",
+                         "efforts": ["low", "medium", "high"], "effort": "high",
+                         "fast": False, "locked": None, "note": "Default too.",
+                         "fastNote": "Costs."}
+        self.changes = []
+        self.change_error = None
         self.sent_to = []
         self.send_error = None
         self.bookmarks = [{"path": "~/emacs/sources/", "name": "sources", "removable": False}]
@@ -90,6 +98,16 @@ class RemotePageTest(unittest.TestCase):
             if "after=" not in url:
                 data = {k: v for k, v in data.items() if k != "history"}
             route.fulfill(json=data)
+        elif "/api/settings" in url:
+            if route.request.method == "GET":
+                route.fulfill(json=self.settings)
+                return
+            body = json.loads(route.request.post_data)
+            self.changes.append((body["id"], body["setting"], body["value"]))
+            if self.change_error:
+                route.fulfill(status=400, json={"error": self.change_error})
+            else:
+                route.fulfill(json={"ok": True})
         elif "/api/backends" in url:
             route.fulfill(json={"directory": "~/repos/", "bookmarks": self.bookmarks,
                                 "choices": [{"name": "claude", "label": "Claude",
@@ -387,6 +405,63 @@ class RemotePageTest(unittest.TestCase):
         self.page.click("#back")
         self.page.wait_for_selector("#list-view.active")
 
+    def open_settings(self):
+        self.page.click("#session-title")
+        self.page.wait_for_selector("#set-fast button")
+
+    def picked(self):
+        return [self.text("#set-%s .picked" % s) for s in ("model", "effort", "fast")]
+
+    def test_settings_change_once_the_session_reports_it(self):
+        self.open_settings()
+        self.assertEqual(self.picked(), ["Opus", "high", "Off"])
+        self.assertEqual(self.labels("#set-effort"), ["low", "medium", "high"])
+        self.page.click("#set-model button:text('Opus')")
+        self.page.click("#set-model button:text('Fable')")
+        self.poll()
+        self.assertEqual(self.changes, [("s1", "model", "fable")])
+        self.assertEqual(self.picked(), ["Fable", "high", "Off"])
+        self.assertTrue(self.page.is_disabled("#set-effort button"))
+        self.settings.update(model="fable", modelName="Fable 5.2")
+        self.poll()
+        self.assertTrue(self.page.is_enabled("#set-effort button"))
+        self.assertEqual(self.page.evaluate("document.querySelectorAll('.changing').length"), 0)
+        self.page.click("#set-fast button:text('On')")
+        self.page.wait_for_timeout(50)
+        self.assertEqual(self.changes[-1], ("s1", "fast", True))
+
+    def test_refused_setting_goes_back_and_says_why(self):
+        self.change_error = "Not changed: a dialog is open"
+        self.open_settings()
+        self.page.click("#set-effort button:text('low')")
+        self.page.wait_for_timeout(100)
+        self.assertEqual(self.text("#settings-error"), self.change_error)
+        self.assertEqual(self.picked(), ["Opus", "high", "Off"])
+
+    def test_setting_the_session_never_makes_is_given_up(self):
+        self.open_settings()
+        self.page.click("#set-effort button:text('low')")
+        self.page.evaluate("settingWanted.until = 0")
+        self.poll()
+        self.page.wait_for_timeout(50)
+        self.assertIn("has not made the change", self.text("#settings-error"))
+        self.assertEqual(self.picked(), ["Opus", "high", "Off"])
+
+    def test_locked_settings_show_but_do_not_change(self):
+        self.settings.update(models=[], model=None, modelName="gpt-6.2-sol",
+                             efforts=[], locked="Only there")
+        self.open_settings()
+        self.assertEqual(self.text("#settings-error"), "Only there")
+        self.assertEqual(self.picked(), ["gpt-6.2-sol", "high", "Off"])
+        self.assertEqual(self.page.evaluate(
+            "document.querySelectorAll('.options button:not(:disabled)').length"), 0)
+
+    def test_summary_names_the_model(self):
+        names = self.page.evaluate("""() => ["Opus 5.5", "Fable 5.2 (1M context)",
+          "gpt-6.2-sol", "", null].map((model) =>
+            summary({ ...listSessions[0], model }).querySelector('.model').textContent)""")
+        self.assertEqual(names, ["Opus", "Fable", "6.2-sol", "", ""])
+
     def long_press(self, selector):
         box = self.page.locator(selector).first.bounding_box()
         self.page.mouse.move(box["x"] + 10, box["y"] + 10)
@@ -654,7 +729,8 @@ class RemotePageTest(unittest.TestCase):
         self.assertTrue(all(c["between"] for c in cards))
 
     def test_open_session_is_headed_by_its_summary(self):
-        head = """() => ({ html: $('session-title').innerHTML,
+        head = """() => ({ html: $('session-title').innerHTML.replace(
+            /<span class="opens">.*?<\\/span>/, ''),
           className: $('session-head').className, status: $('session-status').textContent,
           line: getComputedStyle($('session-head')).borderBottomColor })"""
         session = {"name": "p:fix", "project": "p", "account": "b", "effort": "high",

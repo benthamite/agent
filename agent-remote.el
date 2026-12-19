@@ -548,6 +548,8 @@ must call it exactly once, without signaling."
           (agent-remote--json (agent-remote--history request)))
          ((and (equal method "GET") (equal path "/api/accounts"))
           (agent-remote--json (agent-remote--accounts request)))
+         ((and (equal method "GET") (equal path "/api/settings"))
+          (agent-remote--json (agent-remote--settings request)))
          ((and (equal method "GET") (equal path "/api/icons"))
           (agent-remote--json (agent-remote--icons)))
          ((and (equal method "GET") (equal path "/api/backends"))
@@ -576,6 +578,8 @@ must call it exactly once, without signaling."
           (agent-remote--json (agent-remote--exit request)))
          ((equal path "/api/snooze")
           (agent-remote--json (agent-remote--snooze request)))
+         ((equal path "/api/settings")
+          (agent-remote--json (agent-remote--change-setting request)))
          ((equal path "/api/bookmark")
           (agent-remote--json (agent-remote--bookmark request)))
          (t (agent-remote--error "404 Not Found" "Not found"))))
@@ -734,6 +738,7 @@ the time last found there."
           :project (agent--buffer-session-name buffer)
           :backend (symbol-name (or (agent--detect-backend buffer) 'unknown))
           :account (agent--session-account-name buffer)
+          :model (agent-remote--model buffer)
           :effort (or (agent-remote--effort buffer) "")
           :fast (agent-remote--fast-mode buffer)
           :state (symbol-name (agent-session-display-state buffer))
@@ -823,9 +828,9 @@ in whole seconds since the epoch."
 
 (declare-function agent-claude--current-effort "agent-claude")
 (declare-function agent-codex-status-effort "agent-codex")
-(declare-function agent-codex--config-file "agent-codex")
-(declare-function agent-codex--session-account "agent-codex")
-(declare-function agent-codex--toml-get "agent-codex")
+(declare-function agent-codex-fast-p "agent-codex")
+(declare-function agent-claude-status-model "agent-claude")
+(declare-function agent-codex-status-model "agent-codex")
 
 (defun agent-remote--effort (buffer)
   "Return the name of session BUFFER's reasoning effort level, or nil.
@@ -841,18 +846,52 @@ Return nil when that is not known yet."
   (with-current-buffer buffer
     (pcase (agent--detect-backend buffer)
       ('claude-code (plist-get agent-claude--status-data :fast_mode))
-      ('codex (if (equal (agent-remote--codex-service-tier) "fast")
-                  t
-                :false)))))
+      ('codex (if (agent-codex-fast-p) t :false)))))
 
-(defun agent-remote--codex-service-tier ()
-  "Return the current Codex session's service tier, or nil.
-It is the one chosen in the session, where Emacs knows it, or else the
-one its account's configuration sets."
-  (or (bound-and-true-p codex--app-server-service-tier)
-      (agent-codex--toml-get
-       (agent-codex--config-file (agent-codex--session-account))
-       "service_tier")))
+(defun agent-remote--model (buffer)
+  "Return the name of the model session BUFFER runs, or nil if not known."
+  (with-current-buffer buffer
+    (pcase (agent--detect-backend buffer)
+      ('claude-code (agent-claude-status-model))
+      ('codex (agent-codex-status-model)))))
+
+(defun agent-remote--settings (request)
+  "Return what the settings of REQUEST's session are and can be.
+`locked' is why they cannot be changed, or null."
+  (let* ((buffer (agent-remote--session-buffer
+                  (agent-remote--query-param request "id")))
+         (settings (or (agent-session-settings buffer)
+                       (list :locked "This session's settings cannot be \
+changed from here"))))
+    (list :models (vconcat (mapcar (pcase-lambda (`(,name . ,label))
+                                     (list :name name :label label))
+                                   (plist-get settings :models)))
+          :model (plist-get settings :model)
+          :modelName (agent-remote--model buffer)
+          :efforts (vconcat (plist-get settings :efforts))
+          :effort (agent-remote--effort buffer)
+          :fast (agent-remote--fast-mode buffer)
+          :locked (plist-get settings :locked)
+          :note (plist-get settings :note)
+          :fastNote (plist-get settings :fast-note))))
+
+(defun agent-remote--change-setting (request)
+  "Change the setting REQUEST's JSON body names of the session it names.
+The body's `setting' is \"model\", \"effort\" or \"fast\", and `value' a
+name or level that `agent-remote--settings' lists, or true or false."
+  (let* ((args (agent-remote--json-body request))
+         (buffer (agent-remote--session-buffer (alist-get 'id args)))
+         (setting (pcase (alist-get 'setting args)
+                    ("model" 'model)
+                    ("effort" 'effort)
+                    ("fast" 'fast)
+                    (_ (user-error "No such setting")))))
+    (agent-change-session-setting
+     buffer setting
+     (if (eq setting 'fast)
+         (eq (alist-get 'value args) t)
+       (alist-get 'value args)))
+    (list :ok t)))
 
 (defun agent-remote--output (request)
   "Return the session summary and recent output named by REQUEST.

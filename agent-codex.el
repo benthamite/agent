@@ -873,6 +873,58 @@ model's, and the change applies to upcoming turns."
           (codex-app-server-reasoning-up)
         (codex-app-server-reasoning-down)))))
 
+(declare-function codex--app-server-apply-model "codex-app-server")
+(declare-function codex--app-server-toggle-fast-mode "codex-app-server")
+
+(cl-defmethod agent-backend-session-settings ((_backend (eql 'codex)) buffer)
+  "Return what Codex session BUFFER's settings can be changed to.
+The plist is as the generic function describes it.
+Only an app-server session can change them: what is changed inside a
+terminal session is not reported to Emacs."
+  (with-current-buffer buffer
+    (if (derived-mode-p 'codex-app-server-mode)
+        (let ((model (agent-codex-status-model)))
+          (list :models (mapcar (lambda (name) (cons name name))
+                                (agent-codex--models))
+                :model model
+                :efforts (ignore-error user-error (agent-codex--efforts model))
+                :fast-note "Fast mode also becomes the default for new \
+sessions."))
+      (list :locked "A Codex session in a terminal can be changed only there"))))
+
+(cl-defmethod agent-backend-change-setting ((_backend (eql 'codex))
+                                            buffer setting value)
+  "Change SETTING of Codex session BUFFER to VALUE.
+A new model keeps the session's effort if it has that level, and else
+gets its own lowest one."
+  (with-current-buffer buffer
+    (let ((effort (agent-codex-status-effort)))
+      (pcase setting
+        ('model
+         (let ((efforts (agent-codex--efforts value)))
+           (codex--app-server-apply-model
+            `((model . ,value))
+            (if (member effort efforts) effort (car efforts)))))
+        ('effort
+         (let* ((efforts (agent-codex--efforts (agent-codex-status-model)))
+                (delta (- (seq-position efforts value)
+                          (or (seq-position efforts effort) 0))))
+           (unless (zerop delta)
+             (agent-codex--step-effort buffer delta))))
+        ('fast
+         (unless (eq (and value t) (agent-codex-fast-p))
+           (codex--app-server-toggle-fast-mode)))))))
+
+(defun agent-codex-fast-p ()
+  "Return t when the current Codex session is in fast mode, else nil.
+Its service tier is the one chosen in the session, where Emacs knows it,
+or else the one its account's configuration sets."
+  (equal (or (bound-and-true-p codex--app-server-service-tier)
+             (agent-codex--toml-get
+              (agent-codex--config-file (agent-codex--session-account))
+              "service_tier"))
+         "fast"))
+
 (defun agent-codex-status-effort ()
   "Return the reasoning effort for the current Codex session."
   (or codex-reasoning-effort

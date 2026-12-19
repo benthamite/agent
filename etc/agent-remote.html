@@ -76,6 +76,9 @@
   /* The effort: a stack of bars lit from the bottom up.  They share their left
      edge and sweep out to the right, like a rev counter.  The stack keeps its
      width when the effort is not known. */
+  /* The model has one width on every card, so the projects start at one edge. */
+  .summary .model { flex: none; width: 46px; font-size: 13px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
   .summary .effort { flex: none; width: 16px; display: flex; gap: 1px;
     flex-direction: column-reverse; align-items: flex-start; }
   .summary .effort i { height: 2px; border-radius: 1px; background: #3d4754; }
@@ -218,7 +221,11 @@
   #back { flex: 0 0 56px; align-self: stretch; display: flex; align-items: center;
     justify-content: center; background: none; }
   #back svg { width: 26px; height: 26px; display: block; }
-  #session-title { flex: 1; min-width: 0; display: flex; }
+  #session-title { flex: 1; min-width: 0; display: flex; align-self: stretch;
+    align-items: center; padding: 0; background: none; text-align: left; }
+  /* Shows that a tap on the title opens the settings. */
+  .summary .opens { flex: none; width: 12px; height: 12px; color: var(--muted); }
+  .summary .opens svg { width: 100%; height: 100%; display: block; }
   #session-status { flex: none; margin-left: 10px; }
   #session-status:empty { display: none; }
   .toolbar { display: flex; border-top: 1px solid var(--line); }
@@ -263,6 +270,17 @@
   .choice .main { flex: 1; min-width: 0; }
   .choice .meta { font-size: 13px; color: var(--muted); }
   .choice .meta.limited { color: var(--error); }
+  .setting { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .setting h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .setting .options { display: flex; flex-wrap: wrap; gap: 6px; }
+  .setting .options button { flex: 1 1 auto; min-width: 54px; min-height: 44px;
+    padding: 0 8px; background: var(--panel-2); border: 2px solid transparent;
+    border-radius: 10px; font-size: 14px; }
+  .setting .options .picked { border-color: var(--accent); }
+  .setting .options .changing { animation: pulse 1s ease-in-out infinite; }
+  .setting .options button:disabled { opacity: .45; }
+  #settings-error { color: var(--error); }
+  #settings-sheet .note:empty { display: none; }
   .sheet .actions { display: flex; gap: 8px; margin-top: 4px; }
   .sheet .actions button { flex: 1; height: 48px; border-radius: 12px;
     background: var(--panel-2); font-weight: 600; }
@@ -338,7 +356,7 @@
       <button id="back" aria-label="Back to the sessions" title="Back to the sessions"><svg
         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
         stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
-      <div id="session-title"></div>
+      <button id="session-title" aria-haspopup="dialog" title="Model, effort and fast mode"></button>
       <span id="session-status" class="status"></span>
     </div>
     <div class="toolbar">
@@ -391,6 +409,20 @@
     <button class="send" id="send">Send</button>
   </div>
 </section>
+
+<div class="sheet" id="settings-sheet">
+  <div class="panel">
+    <p class="note" id="settings-error"></p>
+    <div class="setting"><h3>Model</h3><div class="options" id="set-model"></div></div>
+    <div class="setting"><h3>Effort</h3><div class="options" id="set-effort"></div></div>
+    <p class="note" id="settings-note"></p>
+    <div class="setting"><h3>Fast mode</h3><div class="options" id="set-fast"></div></div>
+    <p class="note" id="settings-fast-note"></p>
+    <div class="actions">
+      <button class="cancel">Close</button>
+    </div>
+  </div>
+</div>
 
 <div class="sheet" id="restart-sheet">
   <div class="panel">
@@ -809,6 +841,12 @@ function stateClasses(s) {
   return (s.state || "unknown") + (s.snoozed ? " snoozed" : "");
 }
 
+// A model's name without what its icon already says or a card has no room
+// for: "Opus" for "Opus 5.5", and "6.2-Sol" for "gpt-6.2-sol".
+function shortModel(name) {
+  return (name || "").replace(/^gpt-/i, "").replace(/^([A-Z][a-z]+) [\d.]+.*$/, "$1");
+}
+
 // The two lines that tell of session S, on its card in the list and in the
 // header of the open session.
 function summary(s) {
@@ -837,7 +875,10 @@ function summary(s) {
   const time = document.createElement("span");
   time.className = "age";
   time.textContent = age(s.prompted);
-  details.append(effortBars(s.effort), fastMark(s.fast), meta, account, time);
+  const model = document.createElement("span");
+  model.className = "model";
+  model.textContent = shortModel(s.model);
+  details.append(model, effortBars(s.effort), fastMark(s.fast), meta, account, time);
   el.append(name, details);
   return el;
 }
@@ -847,7 +888,14 @@ function summary(s) {
 function renderSessionHead(s) {
   currentName = s.name;
   $("session-head").className = stateClasses(s);
-  $("session-title").replaceChildren(summary(s));
+  const lines = summary(s);
+  const opens = document.createElement("span");
+  opens.className = "opens";
+  opens.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="3" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M5 9l7 7 7-7"/></svg>';
+  lines.querySelector(".fast").after(opens);
+  $("session-title").replaceChildren(lines);
   setStatus("session-status", "");
 }
 
@@ -1121,6 +1169,7 @@ async function refreshSession(forceBottom) {
     const data = await api(query);
     if (id !== current || state !== past) return;
     renderSessionHead(data);
+    if (settingWanted && $("settings-sheet").classList.contains("open")) refreshSettings();
     const out = $("output");
     const atBottom = isOutputAtBottom();
     const live = $("live");
@@ -2044,6 +2093,92 @@ async function openRestart() {
   }
 }
 
+// The change asked for last, {setting, value, until}, shown until the
+// session reports it, or until it is clear that it will not.
+let settingWanted = null;
+let settingsRequest = 0;
+const SETTING_WAIT_MS = 10000;
+
+async function openSettings() {
+  if (!current) return;
+  settingWanted = null;
+  for (const id of ["set-model", "set-effort", "set-fast"]) $(id).replaceChildren();
+  $("settings-note").textContent = $("settings-fast-note").textContent = "";
+  $("settings-error").textContent = "Loading…";
+  $("settings-sheet").classList.add("open");
+  await refreshSettings();
+}
+
+async function refreshSettings() {
+  const id = current;
+  const request = ++settingsRequest;
+  try {
+    const data = await api("/api/settings?id=" + encodeURIComponent(id));
+    if (id !== current || request !== settingsRequest) return;
+    $("settings-error").textContent = data.locked || "";
+    renderSettings(data);
+  } catch (e) {
+    if (id !== current || request !== settingsRequest) return;
+    $("settings-error").textContent = "Error: " + e.message;
+  }
+}
+
+function renderSettings(data) {
+  const models = data.models.map((m) => [m.name, m.label]);
+  // A locked session, or a model Emacs does not offer, still shows its own.
+  if (!models.some(([name]) => name === data.model) && data.modelName) {
+    models.unshift([data.model || "", data.modelName]);
+    data.model = data.model || "";
+  }
+  const efforts = data.efforts.length ? data.efforts : [data.effort].filter(Boolean);
+  const wanted = settingWanted;
+  if (wanted && (data[wanted.setting] === wanted.value)) settingWanted = null;
+  else if (wanted && Date.now() > wanted.until) {
+    settingWanted = null;
+    $("settings-error").textContent =
+      "The session has not made the change. It may be asking about it.";
+  }
+  settingOptions("model", models, data);
+  settingOptions("effort", efforts.map((e) => [e, e]), data);
+  settingOptions("fast", [[false, "Off"], [true, "On"]], data);
+  $("settings-note").textContent = data.note || "";
+  $("settings-fast-note").textContent = data.fastNote || "";
+}
+
+function settingOptions(setting, options, data) {
+  const wanted = settingWanted && settingWanted.setting === setting;
+  const picked = wanted ? settingWanted.value : data[setting];
+  $("set-" + setting).replaceChildren(...options.map(([value, label]) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.disabled = !!data.locked || !!settingWanted || value === "";
+    b.classList.toggle("picked", value === picked);
+    b.classList.toggle("changing", wanted && value === picked);
+    b.setAttribute("aria-pressed", value === picked);
+    b.addEventListener("click", () => {
+      if (value !== data[setting]) changeSetting(setting, value, data);
+    });
+    return b;
+  }));
+}
+
+async function changeSetting(setting, value, data) {
+  const id = current;
+  settingsRequest++;
+  settingWanted = { setting, value, until: Date.now() + SETTING_WAIT_MS };
+  $("settings-error").textContent = "";
+  renderSettings(data);
+  try {
+    await api("/api/settings", { id, setting, value });
+  } catch (e) {
+    if (id !== current) return;
+    settingsRequest++;
+    settingWanted = null;
+    renderSettings(data);
+    $("settings-error").textContent = e.message;
+  }
+}
+
 function closeSheets() {
   for (const sheet of document.querySelectorAll(".sheet"))
     sheet.classList.remove("open");
@@ -2507,6 +2642,7 @@ $("older").addEventListener("click", loadOlder);
 $("previous-prompt").addEventListener("click", previousPrompt);
 $("next-prompt").addEventListener("click", nextPrompt);
 $("output").addEventListener("scroll", onOutputScroll, { passive: true });
+$("session-title").addEventListener("click", openSettings);
 $("restart").addEventListener("click", openRestart);
 $("restart-cancel").addEventListener("click", closeSheets);
 $("restart-go").addEventListener("click", doRestart);
