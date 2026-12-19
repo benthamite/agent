@@ -140,7 +140,7 @@ Leave the compose buffer current, as the command does."
       (should (equal agent--new-session-context
                      '(:backend one :directory "~/repo/project/"
                                 :selection nil :model nil :effort nil)))
-      (should (string-prefix-p "backend: One (s-b), dir: project (s-d)"
+      (should (string-prefix-p "dir: project (s-d), account: none (s-a)"
                                header-line-format))
       (should-not agent-new-session-test--started))))
 
@@ -266,11 +266,10 @@ turned on, so the keys are looked up in the keymap that binds them."
     (with-temp-buffer
       (agent-new-session)
       (should (equal (substring-no-properties header-line-format)
-                     (concat "backend: One (s-b), dir: project (s-d), "
-                             "account: none (s-a), model: default (s-o), "
+                     (concat "dir: project (s-d), account: none (s-a), "
+                             "backend: One (s-b), model: default (s-o), "
                              "effort: default (s-e), "
-                             "start (s-c, C-u shows it), cancel (s-k), "
-                             "image (s-y)")))
+                             "start (s-c, C-u shows it), cancel (s-k)")))
       (agent-new-session-set-model "beta")
       (agent-new-session-set-effort "high")
       (should (string-search "model: beta (s-o), effort: high (s-e)"
@@ -296,7 +295,8 @@ model chosen in the buffer.  A percent sign is doubled."
       (with-temp-buffer
         (agent-new-session)
         (should (string-search
-                 "account: p (s-a), model: m%%a (s-o), effort: high (s-e)"
+                 (concat "account: p (s-a), backend: One (s-b), "
+                         "model: m%%a (s-o), effort: high (s-e)")
                  header-line-format))
         (agent-new-session-set-model "beta")
         (should (string-search "model: beta (s-o), effort: low (s-e)"
@@ -963,7 +963,7 @@ the data it gives for each.  The image files BODY makes are deleted."
   (with-temp-buffer
     (agent-new-session-mode)
     (should (eq (key-binding [remap yank]) 'agent-compose-yank))
-    (should (eq (key-binding (kbd "s-y")) 'agent-compose-attach-image))))
+    (should-not (keymap-lookup agent-compose-mode-map "s-y"))))
 
 (ert-deftest agent-new-session-test-paste-attaches-an-image ()
   "Pasting with an image alone in the clipboard saves it and names its file."

@@ -2483,7 +2483,6 @@ a layout of their own, such as the dashboard, sets it.")
 ;; old code.  Keys the user bound in the keymap stay.
 (keymap-set agent-compose-mode-map "s-c" #'agent-compose-send)
 (keymap-set agent-compose-mode-map "s-k" #'agent-compose-cancel)
-(keymap-set agent-compose-mode-map "s-y" #'agent-compose-attach-image)
 (keymap-set agent-compose-mode-map "<remap> <yank>" #'agent-compose-yank)
 
 (defconst agent--clipboard-image-types
@@ -2868,12 +2867,12 @@ are doubled, since a header line reads them as constructs."
         (pcase-lambda (`(,name ,value ,command))
           (format "%s: %s (%s)" name value
                   (agent--key-text 'agent-new-session-mode-map command)))
-        `(("backend" ,(agent--backend-name (plist-get context :backend))
-           agent-new-session-next-backend)
-          ("dir" ,(agent--new-session-directory-label context)
+        `(("dir" ,(agent--new-session-directory-label context)
            agent-new-session-set-directory)
           ("account" ,(agent--new-session-account-name context)
            agent-new-session-set-account)
+          ("backend" ,(agent--backend-name (plist-get context :backend))
+           agent-new-session-next-backend)
           ("model" ,(or (plist-get settings :model) "default")
            agent-new-session-set-model)
           ("effort" ,(or (plist-get settings :effort) "default")
@@ -2884,10 +2883,7 @@ are doubled, since a header line reads them as constructs."
                      (agent--key-text 'global-map 'universal-argument))
              (format "cancel (%s)"
                      (agent--key-text 'agent-compose-mode-map
-                                      'agent-compose-cancel))
-             (format "image (%s)"
-                     (agent--key-text 'agent-compose-mode-map
-                                      'agent-compose-attach-image))))
+                                      'agent-compose-cancel))))
       ", "))))
 
 (defun agent--key-text (map command)
