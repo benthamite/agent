@@ -622,6 +622,11 @@ The record is data only: nothing of it is written in the task's body@comma{} whi
 
 The record gains @samp{state} as it is answered: @samp{open}@comma{} then @samp{answered}@comma{} @samp{carrying-out}@comma{} and at last @samp{done}@comma{} @samp{failed} or @samp{uncertain}@comma{} with @samp{answer} (each choice@comma{} and for a send the approved text) and @samp{answered_at}. Only an open decision can be answered; a second press of the key@comma{} or a press while the answer is carried out@comma{} is refused. An answer that cannot be carried out@comma{} as when no session can be started@comma{} puts the decision back as open@comma{} saying why when you open it again. A send whose outcome the session cannot establish ends @samp{uncertain}: nothing sends it again@comma{} and the session asks@comma{} as a new decision@comma{} whether to check and resend.
 
+@vindex agent-decision-async-commands
+For a command that waits for a separate process@comma{} also list it in @code{agent-decision-async-commands}. It still needs permission in @code{agent-decision-commands}. Choose it as the only effect on that task. A combined answer could otherwise run a second effect while the first could still be refused.
+
+Agent calls such a command on the task with one argument@comma{} a completion function. The decision stays @samp{carrying-out} until the command calls that function once@comma{} including on timeout. Pass the symbol @code{done} for success. For other outcomes pass a symbol and a reason. Use @code{refused} when nothing happened and the decision can be offered again@comma{} @code{superseded} for a question that no longer applies and @code{uncertain} when the result is unknown. A @code{user-error} before starting also leaves the decision open. If you reopen the menu after a restart interrupted the command@comma{} Agent records the unknown outcome and leaves it for you to check. It never retries the command on its own.
+
 @vindex agent-decision-commands
 @vindex agent-decision-stale-functions
 @vindex agent-decision-task-functions

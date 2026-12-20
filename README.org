@@ -495,6 +495,11 @@ The record is data only: nothing of it is written in the task's body, which stay
 
 The record gains =state= as it is answered: =open=, then =answered=, =carrying-out=, and at last =done=, =failed= or =uncertain=, with =answer= (each choice, and for a send the approved text) and =answered_at=. Only an open decision can be answered; a second press of the key, or a press while the answer is carried out, is refused. An answer that cannot be carried out, as when no session can be started, puts the decision back as open, saying why when you open it again. A send whose outcome the session cannot establish ends =uncertain=: nothing sends it again, and the session asks, as a new decision, whether to check and resend.
 
+#+vindex: agent-decision-async-commands
+For a command that waits for a separate process, also list it in ~agent-decision-async-commands~. It still needs permission in ~agent-decision-commands~. Choose it as the only effect on that task. A combined answer could otherwise run a second effect while the first could still be refused.
+
+Agent calls such a command on the task with one argument, a completion function. The decision stays =carrying-out= until the command calls that function once, including on timeout. Pass the symbol ~done~ for success. For other outcomes pass a symbol and a reason. Use ~refused~ when nothing happened and the decision can be offered again, ~superseded~ for a question that no longer applies and ~uncertain~ when the result is unknown. A ~user-error~ before starting also leaves the decision open. If you reopen the menu after a restart interrupted the command, Agent records the unknown outcome and leaves it for you to check. It never retries the command on its own.
+
 #+vindex: agent-decision-commands
 #+vindex: agent-decision-stale-functions
 #+vindex: agent-decision-task-functions

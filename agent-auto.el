@@ -2845,6 +2845,28 @@ to a session; see `agent-auto--chooses-session-p'."
               (member (agent-auto--choice-kind choice) '("session" "send")))
             (agent-decision-chosen record)))
 
+(defvar agent-auto--pending-commands nil
+  "Pairs of markers and decisions waiting for command results.")
+
+(defun agent-auto--async-command (record)
+  "Return the asynchronous command chosen in RECORD, if any."
+  (seq-some
+   (lambda (choice)
+     (when (equal (agent-auto--choice-kind choice) "command")
+       (let* ((effect (agent-decision-effect (nth 1 choice)))
+              (name (agent-decision-get effect 'command))
+              (command (and (stringp name) (intern-soft name))))
+         (and (memq command agent-decision-async-commands) command))))
+   (and agent-decision-async-commands (agent-decision-chosen record))))
+
+(defun agent-auto--command-pending-p (record)
+  "Return non-nil if RECORD at point has a live command in this Emacs."
+  (seq-some (pcase-lambda (`(,marker . ,pending))
+              (and (eq (current-buffer) (marker-buffer marker))
+                   (= (point) (marker-position marker))
+                   (equal record pending)))
+            agent-auto--pending-commands))
+
 (defun agent-auto--open-decision ()
   "Return the decision of the task at point, which can be answered now.
 Signal a `user-error' that says why it cannot: there is none, it cannot
@@ -2854,6 +2876,12 @@ be read, it is not open, it names a command not on
                     (user-error "This task has no decision"))))
     (when-let* ((problem (agent-decision-problem record)))
       (user-error "This decision cannot be answered: %s" problem))
+    (when (and (member (agent-decision-state record) '("answered" "carrying-out"))
+               (agent-auto--async-command record)
+               (not (agent-auto--command-pending-p record)))
+      ;; After a restart no callback can settle this answer.  Never retry it.
+      (setq record (agent-auto--command-result record 'uncertain "Command interrupted"))
+      (agent-auto--at-task-saving (point-marker) (lambda () (agent-decision-write record))))
     (unless (equal (agent-decision-state record) "open")
       (user-error "This decision was answered already%s"
                   (pcase (agent-decision-state record)
@@ -2917,7 +2945,69 @@ decision with nothing for a session is done once its commands have run.
 An answer that cannot be carried out puts the decision back as open,
 saying why, and so does a command that signals an error.  APPROVAL is
 the user's approval of what goes to the session, or nil; see
-`agent-auto--carry-to-session'."
+`agent-auto--carry-to-session'.  An asynchronous command reports its
+own outcome and cannot be combined with another effect."
+  (if-let* ((command (agent-auto--async-command record)))
+      (agent-auto--carry-command marker record command)
+    (agent-auto--carry-now marker record approval)))
+
+(defun agent-auto--command-result (record outcome reason)
+  "Return RECORD after a command reported OUTCOME with REASON."
+  (pcase outcome
+    ('done (agent-decision-put record 'state "done"))
+    ('refused (agent-decision-reopen record (or reason "Command refused")))
+    (_ (thread-first record
+         (agent-decision-put 'state (if (eq outcome 'superseded) "failed" "uncertain"))
+         (agent-decision-put 'outcome (or reason "Command outcome unknown"))))))
+
+(defun agent-auto--finish-command (pending outcome &optional reason)
+  "Settle PENDING once with OUTCOME and REASON if its task still holds it."
+  (when (memq pending agent-auto--pending-commands)
+    (setq agent-auto--pending-commands (delq pending agent-auto--pending-commands))
+    (let ((marker (car pending)) (record (cdr pending)))
+      (unwind-protect
+          (when (and (marker-buffer marker)
+                     (equal record (agent-auto--at-task marker #'agent-decision-read)))
+            (agent-auto--at-task-saving
+             marker (lambda ()
+                      (agent-decision-write
+                       (agent-auto--command-result record outcome reason)))))
+        (set-marker marker nil)))))
+
+(defun agent-auto--carry-command (marker record command)
+  "Run asynchronous COMMAND for RECORD at MARKER, keeping a separate marker.
+The menu releases its marker when the command returns.  A late reply
+must identify the exact answer, even if the decision was offered again."
+  (unless (and (commandp command) (memq command agent-decision-commands))
+    (user-error "The command is not allowed"))
+  (unless (and (= 1 (length (agent-decision-chosen record)))
+               (not (agent-decision-get record 'comment)))
+    (user-error "An asynchronous command must be the only effect of the answer"))
+  (let* ((answered (agent-decision-put record 'answered_at (format-time-string "%FT%T.%6N%z")))
+         (carrying (agent-decision-put answered 'state "carrying-out"))
+         (pending (cons (agent-auto--at-task marker #'point-marker) carrying))
+         (finish (apply-partially #'agent-auto--finish-command pending)))
+    (push pending agent-auto--pending-commands)
+    (condition-case err
+        (progn
+          (agent-auto--at-task-saving
+           marker (lambda ()
+                    (agent-decision-write answered)
+                    (unless (equal (agent-decision-read) answered)
+                      (user-error "The decision changed before the command started"))
+                    (agent-decision-write carrying)))
+          (agent-auto--at-task
+           marker (lambda ()
+                    (unless (equal (agent-decision-read) carrying)
+                      (user-error "The decision changed before the command started"))
+                    (funcall command finish))))
+      ((error quit)
+       (funcall finish (if (eq (car err) 'user-error) 'refused 'uncertain)
+                (error-message-string err))
+       (signal (car err) (cdr err))))))
+
+(defun agent-auto--carry-now (marker record approval)
+  "Run the ordinary effects of RECORD at MARKER with APPROVAL."
   (let* ((id (agent-decision-get record 'id))
          (chosen (agent-decision-chosen record))
          (comment (agent-decision-get record 'comment))
@@ -3297,8 +3387,10 @@ the draft of that task, read when the menu opens, as for one task; see
                (with-current-buffer agenda
                  (let ((inhibit-message t))
                    (org-agenda-bulk-unmark-all))))
-             (message "Answered %d decisions: %s" (length records)
-                      (agent-decision-get choice 'label)))
+             (message (if (seq-some #'agent-auto--async-command answers)
+                          "Submitted %d answers: %s"
+                        "Answered %d decisions: %s")
+                      (length records) (agent-decision-get choice 'label)))
          (dolist (marker markers)
            (when marker
              (set-marker marker nil))))))))
@@ -3514,7 +3606,8 @@ Only a decision being carried out is changed."
    link
    (lambda ()
      (when-let* ((record (agent-decision-read))
-                 ((equal (agent-decision-state record) "carrying-out")))
+                 ((equal (agent-decision-state record) "carrying-out"))
+                 ((not (agent-auto--async-command record))))
        (agent-decision-write
         (let ((new (agent-decision-put record 'state state)))
           (if outcome (agent-decision-put new 'outcome outcome) new)))))
@@ -3534,7 +3627,8 @@ being carried out is left alone."
    link
    (lambda ()
      (when-let* ((record (agent-decision-read))
-                 ((equal (agent-decision-state record) "carrying-out")))
+                 ((equal (agent-decision-state record) "carrying-out"))
+                 ((not (agent-auto--async-command record))))
        (agent-decision-write
         (agent-decision-reopen record (concat what reason)))
        (message "agent-auto: the answer was not carried out (%s); the decision is open again"

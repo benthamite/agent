@@ -74,9 +74,21 @@ record is data only: nothing of it is written in the task's body."
 (defcustom agent-decision-commands nil
   "Commands a decision may run as the effect of an option.
 A decision naming any other command is refused, and none of its options
-can be chosen.  Each command is called interactively with point on the
-task's heading, and asks no confirmation of its own: the answer is the
-confirmation."
+can be chosen.  Each command runs with point on the task's heading,
+interactively unless on `agent-decision-async-commands'.  The answer
+itself is the confirmation."
+  :type '(repeat function)
+  :group 'agent-decision)
+
+(defcustom agent-decision-async-commands nil
+  "Allowed commands that must report the outcome of an answer later.
+Membership here grants no permission.  Each command must also be on
+`agent-decision-commands' and be the only effect chosen for that task.
+It receives one argument, a function to call exactly once, even after
+a timeout.  Call it with `done', or with `refused', `superseded' or
+`uncertain' and a reason.  Only a refusal before any action is safe
+to offer again.  A command can signal a `user-error' before starting.
+The callback can run before the command returns."
   :type '(repeat function)
   :group 'agent-decision)
 
