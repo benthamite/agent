@@ -595,7 +595,7 @@ Writes a placeholder auth.json so the logged-out session guard in
 
 (ert-deftest agent-codex-test-send-command-and-return-are-separate ()
   "Insert Codex command text separately from submitting it."
-  (let (events)
+  (let ((codex-terminal-backend 'eat) events)
     (with-temp-buffer
       (let ((buf (current-buffer)))
         (cl-letf (((symbol-function 'codex--term-send-string)
@@ -611,6 +611,30 @@ Writes a placeholder auth.json so the logged-out session guard in
     (should (equal (nreverse events)
                    '((string "$session-learning-capture")
                      (action :return))))))
+
+(ert-deftest agent-codex-test-native-draft ()
+  "Keep a mail path editable and send it literally only on Return."
+  (with-temp-buffer
+    (setq-local codex-terminal-backend 'app-server)
+    (codex--app-server-setup-input-region)
+    (setq-local codex--app-server-thread-id "test")
+    (let ((file "/Users/test/Mail/Inbox/cur/123,U=13972:2,S") sent)
+      (cl-letf (((symbol-function 'codex--app-server-send-turn-input)
+                 (lambda (submission) (push submission sent)))
+                ((symbol-function 'codex--app-server-dispatch-slash)
+                 (lambda (&rest _) (ert-fail "Dispatched a mail path"))))
+        (agent-codex-send-command file (current-buffer))
+        (should (equal (codex--app-server-input-text) file))
+        (should-not sent)
+        (insert " Summarize this")
+        (agent-codex-send-return (current-buffer))
+        (should (equal (mapcar (lambda (item) (plist-get item :text)) sent)
+                       (list (concat file " Summarize this"))))
+        (should-not codex--app-server-edit-literal-p)
+        (insert "Read ")
+        (agent-codex-send-command "https://example.org" (current-buffer))
+        (should (equal (codex--app-server-input-text) "Read https://example.org"))
+        (should (= (length sent) 1))))))
 
 (ert-deftest agent-codex-test-send-return-sends-return-action ()
   "Send the Codex return action when submitting the current prompt."

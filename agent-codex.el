@@ -113,6 +113,7 @@ When nil, use `codex-sandbox-mode' or the CLI default."
 (defvar agent-claude-mode)
 (defvar codex-reasoning-effort)
 (defvar codex--session-id)
+(defvar codex--app-server-edit-literal-p)
 (defvar codex--app-server-process)
 (defvar codex--app-server-current-model-id)
 (defvar codex--app-server-thread-id)
@@ -126,6 +127,7 @@ When nil, use `codex-sandbox-mode' or the CLI default."
 (declare-function codex-session-identity "codex" (&optional buffer))
 (declare-function codex-prompt-input "codex" (&optional buffer))
 (declare-function codex--send-tui-action "codex" (action))
+(declare-function codex--app-server-local-command-p "codex-app-server" (text))
 (declare-function codex--app-server-input-active-p "codex-app-server" ())
 
 (defconst agent-codex--shared-config-items
@@ -204,8 +206,22 @@ Source: SVG Repo (CC0).")
   "Insert CMD into BUFFER's Codex prompt without submitting it."
   (when-let* ((codex-buffer (agent-codex--target-buffer buffer)))
     (with-current-buffer codex-buffer
-      (codex--term-send-string codex-terminal-backend cmd))
+      (if (eq codex-terminal-backend 'app-server)
+          (agent-codex--insert-draft cmd)
+        (codex--term-send-string codex-terminal-backend cmd)))
     codex-buffer))
+
+(defun agent-codex--insert-draft (text)
+  "Append TEXT to the native composer without dispatching a command.
+A reference such as a maildir path must stay literal on Return too."
+  (unless (codex--app-server-input-active-p)
+    (user-error "Codex has no active input region"))
+  (let ((literal (and (not (codex-prompt-input (current-buffer)))
+                      (codex--app-server-local-command-p text))))
+    (goto-char (point-max))
+    (insert text)
+    (when literal
+      (setq-local codex--app-server-edit-literal-p t))))
 
 (defun agent-codex-send-return (&optional buffer)
   "Submit the active prompt in BUFFER's Codex session."
