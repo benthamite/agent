@@ -469,6 +469,28 @@ answer selected instead of paying a model to guess at it."
         (agent-project-read nil "some text" "Project: " #'ignore))
       (should ranked))))
 
+(ert-deftest agent-project-test-rank-completion-with-or-without-text ()
+  "Prompt once even if gptel finishes without a text callback."
+  (skip-unless (require 'gptel nil t))
+  (dolist (reply '(empty reasoning "beta" nil abort))
+    (let ((candidates '((:label "alpha") (:label "beta")))
+          answers)
+      (cl-letf (((symbol-function 'gptel-request)
+                 (lambda (_prompt &rest args)
+                   (let ((callback (plist-get args :callback))
+                         (fsm (plist-get args :fsm)))
+                     (when (eq reply 'reasoning)
+                       (funcall callback '(reasoning . "thinking") nil))
+                     (when (or (stringp reply) (null reply))
+                       (funcall callback reply '(:status "error")))
+                     (gptel--fsm-transition
+                      fsm (pcase reply ('abort 'ABRT) ('nil 'ERRS) (_ 'DONE)))))))
+        (agent-project--rank candidates "some text"
+                             (lambda (ordered) (push ordered answers))))
+      (should (equal answers (cond ((eq reply 'abort) nil)
+                                   ((stringp reply) (list (reverse candidates)))
+                                   (t (list candidates))))))))
+
 (ert-deftest agent-project-test-rank-ignores-a-deleted-default-directory ()
   "Send the ranking request from a directory that exists.
 A Slack callback runs in whatever buffer is current, and that buffer's

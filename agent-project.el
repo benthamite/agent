@@ -41,6 +41,8 @@
 (defvar gptel-use-tools)
 (defvar gptel--known-backends)
 
+(defvar gptel-request--handlers)
+(declare-function gptel-make-fsm "gptel-request")
 (declare-function gptel-request "gptel")
 
 ;;;; Obsolete names
@@ -510,7 +512,8 @@ signals `file-missing' when asked to spawn curl there."
                                   gptel--known-backends nil nil #'string=))
         (gptel-model agent-project-ranking-model)
         (gptel-include-reasoning nil)
-        (gptel-use-tools nil))
+        (gptel-use-tools nil)
+        (answered nil))
     (message "Ranking projects...")
     (gptel-request
      (agent-project--ranking-prompt candidates text)
@@ -518,11 +521,27 @@ signals `file-missing' when asked to spawn curl there."
                      "comma-separated list of project labels from the "
                      "provided list, ordered from most likely to least "
                      "likely. Do not invent labels.")
+     ;; For HTTP 200 without text, gptel skips the callback but enters DONE.
+     :fsm (agent-project--ranking-fsm
+           (lambda ()
+             (unless answered
+               (setq answered t)
+               (funcall callback
+                        (agent-project--ranked candidates nil
+                                               '(:status "empty response"))))))
      :callback
      (lambda (response info)
-       (when (or (stringp response) (null response))
+       (when (and (not answered) (or (stringp response) (null response)))
+         (setq answered t)
          (funcall callback
                   (agent-project--ranked candidates response info)))))))
+
+(defun agent-project--ranking-fsm (done)
+  "Run DONE after gptel finishes a successful ranking request."
+  (let ((handlers (copy-alist gptel-request--handlers)))
+    (setf (alist-get 'DONE handlers)
+          (append (alist-get 'DONE handlers) (list (lambda (_) (funcall done)))))
+    (gptel-make-fsm :handlers handlers)))
 
 (defun agent-project--ranking-prompt (candidates text)
   "Return the ranking prompt for CANDIDATES and TEXT."
