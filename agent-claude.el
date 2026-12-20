@@ -1667,6 +1667,73 @@ there is waited for, up to TRIES more times."
           (setq agent-claude--requested-effort
                 (cons target (agent-claude-status-effort)))))))))
 
+(cl-defmethod agent--prepare-exit-settings ((_backend (eql 'claude-code))
+                                             buffer hold done)
+  "Prepare Claude BUFFER for cleanup while HOLD is valid, then call DONE.
+Claude's interactive commands save preferences.  Resume the conversation
+with process-local overrides when its current settings differ."
+  (with-current-buffer buffer
+    (when (and (get-buffer-process buffer)
+               (not (agent-claude--cleanup-settings-p)))
+      (run-at-time 0.2 nil #'agent-claude--prepare-cleanup buffer hold done nil)
+      t)))
+
+(defun agent-claude--cleanup-settings-p ()
+  "Return non-nil if Claude reports medium effort and standard speed."
+  (and (equal (agent-claude-status-effort) "medium")
+       (eq (plist-get agent-claude--status-data :fast_mode) :false)
+       (not agent-claude--pending-effort)))
+
+(defun agent-claude--prepare-cleanup (buffer hold done resumed-id)
+  "Wait for a safe prompt in BUFFER while HOLD remains current.
+With RESUMED-ID, check the resumed conversation before calling DONE.
+Otherwise resume it with settings limited to the cleanup process."
+  (when (agent--before-exit-hold-p buffer hold)
+    (with-current-buffer buffer
+      (condition-case err
+          (cond
+           ((or (not (agent-claude--terminal-waiting-p buffer))
+                (agent-send-refusal buffer)
+                (agent-claude--has-background-tasks-p buffer)
+                (not agent-claude--status-data))
+            (run-at-time 0.5 nil #'agent-claude--prepare-cleanup
+                         buffer hold done resumed-id))
+           ((and resumed-id
+                 (not (equal resumed-id (plist-get agent-claude--status-data
+                                                   :session_id))))
+            (funcall done "Claude resumed a different conversation" buffer))
+           ((agent-claude--cleanup-settings-p) (funcall done nil buffer))
+           (resumed-id
+            (funcall done "Claude did not confirm medium effort and fast mode off"
+                     buffer))
+           (t (agent-claude--resume-for-cleanup buffer hold done)))
+        (error
+         (if (buffer-live-p buffer)
+             (funcall done (error-message-string err) buffer)
+           (display-warning 'agent (format "Claude cleanup failed: %s"
+                                           (error-message-string err)))))))))
+
+(defun agent-claude--resume-for-cleanup (buffer hold done)
+  "Resume BUFFER with cleanup settings, keeping HOLD until DONE can run."
+  (let* ((session (agent-session buffer))
+         (account (agent-session-account session))
+         (id (agent-claude--current-session-id))
+         (model (plist-get (plist-get agent-claude--status-data :model) :id))
+         (chain (copy-sequence agent--before-exit))
+         (agent-inhibit-prompts t))
+    (unless (and agent-claude-use-session-settings
+                 (agent-claude--resumable-p id account))
+      (user-error "Claude cleanup needs a resumable conversation and session settings"))
+    (when (agent--before-exit-hold-p buffer hold)
+      (let ((new (save-window-excursion
+                   (agent--restart-session
+                    buffer (lambda () account) nil
+                    (list :model model :effort "medium"
+                          :cleanup-settings (agent-claude--cleanup-settings-file))))))
+        (agent--send-to-background new)
+        (agent--before-exit-resumed new chain)
+        (run-at-time 0.5 nil #'agent-claude--prepare-cleanup new hold done id)))))
+
 (cl-defmethod agent-backend-session-settings ((_backend (eql 'claude-code)) buffer)
   "Return what Claude session BUFFER's settings can be changed to.
 The plist is as the generic function describes it."
@@ -2888,7 +2955,7 @@ interactively."
 ;;;;; Parameterized session start
 
 (cl-defun agent-claude--start-session (session &key initial-prompt resume-id
-                                               fork model effort)
+                                               fork model effort cleanup-settings)
   "Start the Claude Code session described by SESSION; return its buffer.
 SESSION is an `agent-session'.  INITIAL-PROMPT is passed to the Claude
 CLI as the opening user message, as text whatever it begins with; see
@@ -2896,13 +2963,16 @@ CLI as the opening user message, as text whatever it begins with; see
 FORK non-nil adds `--fork-session' to a resume.  MODEL and EFFORT are
 the model and the effort level the session runs from its first turn,
 each a string the CLI's `--model' and `--effort' take, or nil for the
-ones the CLI is set up to use.  The session account
+ones the CLI is set up to use.  CLEANUP-SETTINGS names a settings file
+with fast mode off for this launch alone.  The session account
 is bound as `agent-account--starting' by `agent-start-session' so
 environment hooks see it at spawn time.
 
 A resume without FORK of a session that is still running in the
 background attaches to it instead, since the CLI refuses to resume a
-live session; INITIAL-PROMPT is then not sent.  Otherwise, a RESUME-ID
+live session; INITIAL-PROMPT is then not sent.  With CLEANUP-SETTINGS,
+stop the background process first so the same conversation can resume
+with its cleanup overrides.  Otherwise, a RESUME-ID
 whose transcript records no messages resumes the session it continued,
 which holds the conversation.  SESSION then carries that id.
 
@@ -2915,6 +2985,11 @@ since exited would otherwise send the session's status elsewhere."
   (let* ((attach-id (and resume-id (not fork)
                          (agent-claude--background-attach-id
                           resume-id (agent-session-directory session))))
+         (attach-id (if (and attach-id cleanup-settings)
+                        (unless (agent-claude--stop-background
+                                 attach-id (agent-session-directory session))
+                          (user-error "Could not stop background Claude for cleanup"))
+                      attach-id))
          (resume-id (if attach-id
                         resume-id
                       (agent-claude--conversation-resume-id session resume-id
@@ -2923,6 +2998,8 @@ since exited would otherwise send the session's status elsewhere."
                        (list "attach" attach-id)
                      (append (when resume-id (list "--resume" resume-id))
                              (when fork (list "--fork-session"))
+                             (when cleanup-settings
+                               (list "--settings" cleanup-settings))
                              (agent-claude--setting-arguments model effort)
                              (agent-claude--prompt-arguments initial-prompt))))
          (buffer (let ((claude-code-program-switches
@@ -2937,6 +3014,14 @@ since exited would otherwise send the session's status elsewhere."
       (agent-claude--record-session-id buffer resume-id))
     (agent--set-session buffer session)
     buffer))
+
+(defun agent-claude--cleanup-settings-file ()
+  "Return a private settings override with fast mode off for cleanup."
+  (let* ((value (agent-claude--settings-switch-value claude-code-program-switches))
+         (settings (if value (agent-claude--read-settings-value value)
+                     (make-hash-table :test #'equal))))
+    (puthash "fastMode" :false settings)
+    (agent-claude--session-settings-file settings)))
 
 (defun agent-claude--setting-arguments (model effort)
   "Return the CLI arguments that start a session on MODEL at EFFORT.

@@ -1173,11 +1173,19 @@ before-exit skill@comma{} so the skill cannot steer or abort the user's turn.  A
 backend that reports both a stop and a later idle-prompt notification for one
 turn advances the chain only once.
 
-With @samp{x}@comma{} a Codex app-server session switches to medium effort and turns
-off fast mode before the first cleanup step or skill. This leaves account
-defaults unchanged. If the server rejects the change@comma{} Agent stops the
-exit and reports the error. Terminal Codex sessions keep their settings.
-An exit with no cleanup work@comma{} including @samp{X}@comma{} skips the change.
+With @samp{x}@comma{} Claude Code and Codex app-server sessions use medium effort
+and turn off fast mode before the first cleanup step or skill. Your saved
+defaults stay unchanged. Codex applies the change to the closing thread.
+Terminal Codex sessions keep their settings. An exit with no cleanup
+work@comma{} including @samp{X}@comma{} skips the change.
+
+If Claude needs different settings@comma{} Agent waits for an empty prompt and
+for background tasks to finish. It then restarts Claude in the background@comma{}
+resuming the same conversation with settings for that process alone.
+This also stops a background process you attached to before resuming it.
+The first cleanup command waits for Claude to confirm the conversation
+and both settings. If preparation fails@comma{} Agent reports the problem and
+stops the cleanup chain.
 
 Once a forced session close proceeds@comma{} Agent kills the target buffer without
 running buffer-local kill-query prompts@comma{} so stale session buffers do not survive

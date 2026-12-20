@@ -1055,6 +1055,90 @@ The value is (PROGRAM-SWITCHES-SEEN . EXTRA-SWITCHES-SEEN)."
        (cons claude-code-program-switches extra-switches))
      nil extra)))
 
+(ert-deftest agent-claude-test-cleanup-settings-are-private ()
+  "Only the resumed process gets medium effort and standard speed."
+  (agent-claude-test--with-session-dir
+    (let* ((user (expand-file-name "user.json" agent-claude-session-settings-directory))
+           (original "{\"fastMode\":true,\"effortLevel\":\"high\",\"language\":\"es\"}")
+           (claude-code-program-switches (list "--settings" user))
+           (session (agent-session-create :backend 'claude-code :directory "/tmp/"))
+           (claude-code-terminal-backend 'eat)
+           switches stopped)
+      (with-temp-file user (insert original))
+      (cl-letf (((symbol-function 'agent-claude--background-attach-id)
+                 (lambda (&rest _) (unless stopped "attached")))
+                ((symbol-function 'agent-claude--stop-background)
+                 (lambda (id _dir) (setq stopped id)))
+                ((symbol-function 'agent-claude-cli-conversation-session) #'identity)
+                ((symbol-function 'agent-claude--record-session-id) #'ignore)
+                ((symbol-function 'agent--set-session) #'ignore)
+                ((symbol-function 'agent-claude--start-with-overrides)
+                 (lambda (_dir _instance extra)
+                   (setq switches (cdr (agent-claude-test--start-switches
+                                        extra claude-code-program-switches)))
+                   (current-buffer))))
+        (agent-claude--start-session
+         session :resume-id "same" :model "opus" :effort "medium"
+         :cleanup-settings (agent-claude--cleanup-settings-file))
+        (should (equal stopped "attached"))
+        (should (equal (cadr (member "--resume" switches)) "same"))
+        (should (equal (cadr (member "--effort" switches)) "medium"))
+        (let ((settings (agent-claude--read-settings-value
+                         (cadr (member "--settings" switches)))))
+          (should (eq (gethash "fastMode" settings) :false))
+          (should (equal (gethash "language" settings) "es")))
+        (agent-claude--start-session session :resume-id "same")
+        (should-not (member "--effort" switches))
+        (should (eq (gethash "fastMode" (agent-claude--read-settings-value
+                                         (cadr (member "--settings" switches)))) t))
+        (should (equal original (with-temp-buffer
+                                  (insert-file-contents user) (buffer-string))))))))
+
+(ert-deftest agent-claude-test-cleanup-resumes-before-skills ()
+  "Wait for the same session and its new settings before submitting a skill."
+  (with-temp-buffer
+    (let ((new (current-buffer))
+          (agent-before-exit-step-functions nil)
+          (agent-before-exit-skill-names '("cleanup"))
+          (agent-before-exit-skill-directories nil)
+          (agent-claude-use-session-settings t)
+          next sent)
+      (cl-letf (((symbol-function 'agent--before-exit-start-watchdog) #'ignore)
+                ((symbol-function 'agent--session-unstarted-p) #'ignore)
+                ((symbol-function 'agent-session-display-state) (lambda (&rest _) 'idle))
+                ((symbol-function 'get-buffer-process) #'always)
+                ((symbol-function 'agent-claude--terminal-waiting-p) #'always)
+                ((symbol-function 'agent-send-refusal) #'ignore)
+                ((symbol-function 'agent-claude--has-background-tasks-p) #'ignore)
+                ((symbol-function 'agent-claude--current-session-id) (lambda () "same"))
+                ((symbol-function 'agent-claude--resumable-p) #'always)
+                ((symbol-function 'agent-claude--background-attach-id) #'ignore)
+                ((symbol-function 'agent-claude--cleanup-settings-file) (lambda () "private"))
+                ((symbol-function 'agent--send-to-background) #'ignore)
+                ((symbol-function 'agent--restart-session)
+                 (lambda (_buffer _account _instance options)
+                   (should (equal options '(:model "opus" :effort "medium"
+                                            :cleanup-settings "private")))
+                   new))
+                ((symbol-function 'run-at-time)
+                 (lambda (_seconds _repeat fn &rest args)
+                   (setq next (lambda () (apply fn args)))))
+                ((symbol-function 'agent-submit-when-unlocked)
+                 (lambda (cmd buffer &rest _) (push (cons cmd buffer) sent))))
+        (setq-local agent--backend 'claude-code)
+        (with-temp-buffer
+          (setq-local agent--session (agent-session-create :backend 'claude-code :id "same")
+                      agent-claude--status-data '(:model (:id "opus") :fast_mode t
+                                                  :effort (:level "high")))
+          (should-not (agent-run-skill-before-exit 'claude-code (current-buffer)))
+          (funcall next))
+        (funcall next)
+        (should-not sent)
+        (setq-local agent-claude--status-data '(:session_id "same" :fast_mode :false
+                                                :effort (:level "medium")))
+        (funcall next)
+        (should (equal sent (list (cons "/cleanup" new))))))))
+
 (ert-deftest agent-claude-test-session-settings-carry-every-hook ()
   "The session settings hold the status line and every hook agent needs."
   (let ((settings (agent-claude--session-settings)))

@@ -5293,20 +5293,16 @@ the input prompt."
 (cl-defgeneric agent--prepare-exit-settings (_backend _buffer _hold _done)
   "Prepare BACKEND session BUFFER for cleanup, returning nil if ready.
 For asynchronous changes return non-nil and call DONE with nil on success
-or a failure message.  Check HOLD before doing deferred work."
+or a failure message.  If cleanup resumed in another buffer, pass that
+buffer as the second argument.  Check HOLD before doing deferred work."
   nil)
 
 (defun agent--before-exit-prepare (backend buffer)
   "Let BACKEND prepare BUFFER before submitting its first cleanup command."
   (let* ((hold (list 'prepare))
-         (done (lambda (failure)
-                 (when (agent--before-exit-release buffer hold)
-                   (with-current-buffer buffer
-                     (cond (failure (agent--before-exit-fail
-                                     buffer (list :message failure)))
-                           ((agent--before-exit-submit-next buffer)
-                            (agent--before-exit-restart-watchdog buffer))
-                           (t (agent--before-exit-close buffer backend))))))))
+         (done (lambda (failure &optional replacement)
+                 (agent--before-exit-prepared
+                  backend (or replacement buffer) hold failure))))
     (setq agent--before-exit
           (plist-put (plist-put agent--before-exit :hold hold) :held t))
     (or (condition-case err
@@ -5314,6 +5310,26 @@ or a failure message.  Check HOLD before doing deferred work."
           (error (funcall done (error-message-string err)) t))
         (and (agent--before-exit-release buffer hold)
              (agent--before-exit-submit-next buffer)))))
+
+(defun agent--before-exit-prepared (backend buffer hold failure)
+  "Release HOLD in BACKEND session BUFFER, stopping on FAILURE."
+  (when (agent--before-exit-release buffer hold)
+    (with-current-buffer buffer
+      (cond (failure (agent--before-exit-fail buffer (list :message failure)))
+            ((agent--before-exit-submit-next buffer)
+             (agent--before-exit-restart-watchdog buffer))
+            (t (agent--before-exit-close buffer backend))))))
+
+(defun agent--before-exit-resumed (buffer chain)
+  "Continue CHAIN in resumed BUFFER, rebuilding steps owned by the old buffer."
+  (with-current-buffer buffer
+    (cl-pushnew #'agent--before-exit-teardown agent--teardown-functions)
+    (setq agent--before-exit
+          (plist-put chain :queue
+                     (append (agent--before-exit-steps buffer)
+                             (seq-remove #'agent--before-exit-step-entry-p
+                                         (plist-get chain :queue)))))
+    (agent--before-exit-restart-watchdog buffer)))
 
 (defun agent--before-exit-submit-next (buffer)
   "Submit the next queued before-exit step or skill in BUFFER.
@@ -7007,14 +7023,14 @@ session to its new account.  Return the new session buffer."
                 (agent-account-sync-selection backend selection)
                 account)))))
 
-(defun agent--restart-session (buffer account-fn &optional instance)
+(defun agent--restart-session (buffer account-fn &optional instance options)
   "Kill session BUFFER and resume it; return the new session buffer.
 ACCOUNT-FN is called with no arguments once BUFFER is known to be
 restartable, and returns the account to resume under.  INSTANCE, when
 non-nil, is the instance name the resumed session takes instead of
 BUFFER's.  The session's captured prompts follow it to its new account
 and instance name, and the new buffer gets the variables in
-`agent-session-inherited-variables'."
+`agent-session-inherited-variables'.  Pass OPTIONS to `agent-start-session'."
   (let* ((session (agent-session buffer))
          (backend (agent-session-backend session))
          (struct (agent-backend backend))
@@ -7032,7 +7048,7 @@ and instance name, and the new buffer gets the variables in
     (let ((agent-session-being-replaced t))
       (agent--force-kill-buffer buffer))
     (let ((new (apply #'agent-start-session session
-                      :resume-id session-id extra-options)))
+                      :resume-id session-id (append options extra-options))))
       (agent--restore-session-user-states (list (cons new state)))
       (agent--inherit-session-variables new inherited))))
 
