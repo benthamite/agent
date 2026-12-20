@@ -1658,6 +1658,8 @@ Keys are (DOMAIN . KEY) pairs; the variable `settings' holds them."
   `(let ((agent-remote--notifications nil)
          (agent-remote--notification-seq 0)
          (agent-remote--notification-epoch "e1")
+         (agent-remote-notify-file (make-temp-name
+                                    (expand-file-name "notify" temporary-file-directory)))
          (agent-remote--notification-waiters nil))
      ,@body))
 
