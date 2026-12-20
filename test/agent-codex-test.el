@@ -612,6 +612,27 @@ Writes a placeholder auth.json so the logged-out session guard in
                    '((string "$session-learning-capture")
                      (action :return))))))
 
+(ert-deftest agent-codex-test-native-startup-draft ()
+  "Deliver drafts sent before the native thread opens its composer."
+  (let ((enabled agent-codex-mode))
+    (unwind-protect
+        (progn
+          (unless enabled (agent-codex-mode 1))
+          (with-temp-buffer
+            (setq-local codex-terminal-backend 'app-server)
+            (agent-codex-send-command "/Mail/cur/123:2,S" (current-buffer))
+            (agent-codex-send-command " Read this" (current-buffer))
+            (should-not codex--app-server-startup-submissions)
+            (with-temp-buffer
+              (codex--app-server-setup-thread-input)
+              (should-not (codex-prompt-input)))
+            (codex--app-server-setup-thread-input)
+            (should (equal (codex-prompt-input) "/Mail/cur/123:2,S Read this"))
+            (should codex--app-server-edit-literal-p)
+            (should-not codex--app-server-startup-submissions)
+            (should-not (bound-and-true-p agent-codex--pending-draft))))
+      (unless enabled (agent-codex-mode -1)))))
+
 (ert-deftest agent-codex-test-native-draft ()
   "Keep a mail path editable and send it literally only on Return."
   (with-temp-buffer

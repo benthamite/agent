@@ -113,6 +113,10 @@ When nil, use `codex-sandbox-mode' or the CLI default."
 (defvar agent-claude-mode)
 (defvar codex-reasoning-effort)
 (defvar codex--session-id)
+(defvar-local agent-codex--pending-draft nil
+  "Text awaiting the native session's first editable prompt.")
+
+(defvar codex--app-server-direct-input-p)
 (defvar codex--app-server-edit-literal-p)
 (defvar codex--app-server-process)
 (defvar codex--app-server-current-model-id)
@@ -207,21 +211,34 @@ Source: SVG Repo (CC0).")
   (when-let* ((codex-buffer (agent-codex--target-buffer buffer)))
     (with-current-buffer codex-buffer
       (if (eq codex-terminal-backend 'app-server)
-          (agent-codex--insert-draft cmd)
+          (cond
+           ((codex--app-server-input-active-p) (agent-codex--insert-draft cmd))
+           ((not codex--app-server-direct-input-p)
+            (user-error "This Codex session does not accept direct input"))
+           (agent-codex-mode
+            (setq agent-codex--pending-draft
+                  (concat agent-codex--pending-draft cmd)))
+           (t (user-error "Codex has no active input region")))
         (codex--term-send-string codex-terminal-backend cmd)))
     codex-buffer))
 
 (defun agent-codex--insert-draft (text)
   "Append TEXT to the native composer without dispatching a command.
 A reference such as a maildir path must stay literal on Return too."
-  (unless (codex--app-server-input-active-p)
-    (user-error "Codex has no active input region"))
   (let ((literal (and (not (codex-prompt-input (current-buffer)))
                       (codex--app-server-local-command-p text))))
     (goto-char (point-max))
     (insert text)
     (when literal
       (setq-local codex--app-server-edit-literal-p t))))
+
+(defun agent-codex--deliver-pending-draft ()
+  "Insert the session's pending draft once Codex finishes thread setup."
+  (when agent-codex--pending-draft
+    (if (codex--app-server-input-active-p)
+        (agent-codex--insert-draft agent-codex--pending-draft)
+      (message "Codex rejected the draft because direct input is disabled"))
+    (setq agent-codex--pending-draft nil)))
 
 (defun agent-codex-send-return (&optional buffer)
   "Submit the active prompt in BUFFER's Codex session."
@@ -1795,7 +1812,8 @@ Each is a list as in `agent-codex--hooks'.  Turning the mode off
 removes them only while that mode is off too.")
 
 (defconst agent-codex--advice
-  '((codex--do-send-command :around agent-codex--intercept-exit)
+  '((codex--app-server-setup-thread-input :after agent-codex--deliver-pending-draft)
+    (codex--do-send-command :around agent-codex--intercept-exit)
     (codex--dispatch-hook-message
      :filter-args agent-codex--route-hook-to-current-name)
     (codex--send-command-to-buffer
