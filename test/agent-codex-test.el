@@ -767,6 +767,26 @@ session would split the window the user is working in."
                                nil buf))))
       (kill-buffer buf))))
 
+(ert-deftest agent-codex-test-permission-request-auto-review ()
+  "Only a server prompt needs the user, even after many permission hooks."
+  (with-temp-buffer
+    (setq-local codex-terminal-backend 'app-server)
+    (let (alerts)
+      (cl-letf (((symbol-function 'agent-codex-notify)
+                 (lambda (&rest args) (push args alerts))))
+        (dotimes (_ 20)
+          (agent-codex--handle-notification
+           (list :type "PermissionRequest" :buffer-name (buffer-name))))
+        (agent-codex--before-server-request (current-buffer) '((method . "unknown")))
+        (should-not alerts)
+        (dolist (method '("item/commandExecution/requestApproval"
+                          "item/fileChange/requestApproval"
+                          "item/permissions/requestApproval"
+                          "execCommandApproval" "applyPatchApproval"))
+          (agent-codex--before-server-request (current-buffer) (list (cons 'method method)))
+          (should (equal (nthcdr 2 (pop alerts)) (list 'blocking (current-buffer))))
+          (should-not alerts))))))
+
 (ert-deftest agent-codex-test-permission-request-alerts-without-state-change ()
   "Alert on CLI PermissionRequest events without touching session state."
   (let ((buf (generate-new-buffer "*codex:/tmp/project/:default*"))
@@ -778,7 +798,8 @@ session would split the window the user is working in."
                   ((symbol-function 'agent-session-event)
                    (lambda (&rest args) (push args session-events))))
           (with-current-buffer buf
-            (setq-local agent--backend 'codex))
+            (setq-local agent--backend 'codex
+                        codex-terminal-backend 'eat))
           (agent-codex--handle-notification
            (list :type "PermissionRequest"
                  :buffer-name (buffer-name buf)

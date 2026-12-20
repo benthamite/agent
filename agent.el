@@ -3652,10 +3652,11 @@ to `agent-notify-functions'."
 
 (defun agent--alert-visual (title message)
   "Show a visual notification with TITLE and MESSAGE.
-Styles such as `osx-notifier' also echo the message; that copy goes to
-the *Messages* buffer only, since the notification already shows it."
+Suppress the extra copy styles such as `osx-notifier' echo and log.
+`agent-notify' has already logged the full notification."
   (when (agent--alert-visual-p)
-    (let ((inhibit-message t))
+    (let ((inhibit-message t)
+          (message-log-max nil))
       (alert message :title title))))
 
 (defun agent--alert-visual-p ()

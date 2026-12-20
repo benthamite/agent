@@ -1092,8 +1092,8 @@ MESSAGE is a plist with :type, :buffer-name, :json-data, and :args.
 The :type field is a string from the hook wrapper (e.g. \"Stop\").
 Codex's Stop fires when the CLI is back at its prompt, so it is
 translated into an `idle-prompt' session event.  PermissionRequest
-fires while the CLI waits at an approval prompt mid-turn, so it only
-raises an attention alert and leaves the session state untouched.
+raises an alert for terminal sessions only.  With the app server it
+can precede automatic review, so wait for an interactive request.
 Every handled event also records the native session id reported by
 `codex-session-identity' through `agent--note-session-id'."
   (let ((hook-type (plist-get message :type)))
@@ -1107,12 +1107,9 @@ Every handled event also records the native session id reported by
                      (eq codex-terminal-backend 'app-server))
              (agent-session-event buf 'idle-prompt)))
           ("PermissionRequest"
-           (agent-codex-notify
-            (format "%s needs approval"
-                    (agent-backend-label (agent-backend 'codex)))
-            (format "%s: permission request pending"
-                    (agent--buffer-session-name buf))
-            'blocking buf))
+           (unless (with-current-buffer buf
+                     (eq codex-terminal-backend 'app-server))
+             (agent-codex--notify-approval buf)))
           ("Notification"
            (agent-notify
             (agent-backend-label (agent-backend 'codex))
@@ -1120,6 +1117,22 @@ Every handled event also records the native session id reported by
                     (agent--buffer-session-name buf))
             nil nil buf))))))
   nil)
+
+(defun agent-codex--before-server-request (buffer message)
+  "Alert when BUFFER is about to ask the user to approve MESSAGE."
+  (when (and (buffer-live-p buffer)
+             (member (alist-get 'method message)
+                     '("item/commandExecution/requestApproval" "execCommandApproval"
+                       "item/fileChange/requestApproval" "applyPatchApproval"
+                       "item/permissions/requestApproval")))
+    (agent-codex--notify-approval buffer)))
+
+(defun agent-codex--notify-approval (buffer)
+  "Announce an approval prompt in BUFFER."
+  (agent-codex-notify
+   (format "%s needs approval" (agent-backend-label (agent-backend 'codex)))
+   (format "%s: permission request pending" (agent--buffer-session-name buffer))
+   'blocking buffer))
 
 ;;;; Derived status
 
@@ -1839,7 +1852,8 @@ Each is a list as in `agent-codex--hooks'.  Turning the mode off
 removes them only while that mode is off too.")
 
 (defconst agent-codex--advice
-  '((codex--app-server-setup-thread-input :after agent-codex--deliver-pending-draft)
+  '((codex--app-server-answer-server-request :before agent-codex--before-server-request)
+    (codex--app-server-setup-thread-input :after agent-codex--deliver-pending-draft)
     (codex--do-send-command :around agent-codex--intercept-exit)
     (codex--dispatch-hook-message
      :filter-args agent-codex--route-hook-to-current-name)

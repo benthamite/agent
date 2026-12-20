@@ -4624,15 +4624,15 @@ not only when its watchdog fires."
 ;;;; Alerts
 
 (ert-deftest agent-test-alert-visual-keeps-echo-area-quiet ()
-  "A style that also echoes the alert logs it to *Messages* only."
+  "A visual style cannot echo or log a second copy."
   (require 'alert)
   (let ((agent-alert-on-ready t)
         (agent-alert-style 'visual)
         result)
     (cl-letf (((symbol-function 'alert)
-               (lambda (&rest _) (setq result (list inhibit-message)))))
+               (lambda (&rest _) (setq result (list inhibit-message message-log-max)))))
       (agent--alert-visual "Ready" "Waiting"))
-    (should (equal result '(t)))))
+    (should (equal result '(t nil)))))
 
 (ert-deftest agent-test-notify-echoes-only-without-visual-alert ()
   "Echo the notification only when no visual alert shows it."
