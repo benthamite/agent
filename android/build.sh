@@ -9,6 +9,7 @@
 #                      itself, so one build serves any computer.
 #   ANDROID_HOME       SDK root (default: Homebrew android-commandlinetools)
 #   AGENT_REMOTE_KEYSTORE  signing keystore (created if missing)
+#   EMACS_MOBILE_BRIDGE   checkout with the pinned Android source
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,6 +18,12 @@ out="$here/build"
 base_url=${AGENT_REMOTE_URL:-}
 # shellcheck source=android/version.env
 source "$here/version.env"
+bridge=${EMACS_MOBILE_BRIDGE:-"$here/../../emacs-mobile-bridge"}
+view=android/src/net/stafforini/mobilebridge/MobileView.java
+git -C "$bridge" cat-file -e "$MOBILE_BRIDGE_REV:$view" || {
+  echo "Set EMACS_MOBILE_BRIDGE to the emacs-mobile-bridge checkout at $MOBILE_BRIDGE_REV." >&2
+  exit 1
+}
 sdk=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
 platform=android-37.2
 build_tools=37.0.0
@@ -35,6 +42,7 @@ done
 rm -rf "$out"
 mkdir -p "$out/gen/net/stafforini/agentremote" "$out/res-gen/xml" \
   "$out/compiled" "$out/classes" "$out/dex"
+git -C "$bridge" show "$MOBILE_BRIDGE_REV:$view" > "$out/gen/MobileView.java"
 
 # Build-time configuration: the address to pre-fill.  Cleartext is
 # permitted to every host because the address is only known at run
