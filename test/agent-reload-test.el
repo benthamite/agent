@@ -659,8 +659,8 @@ not the ones the modes put in their place."
     (should (plist-get report :files-kept))
     (should (plist-get report :server-kept))
     (should (equal (plist-get report :server-functions)
-                   '(agent-remote--filter agent-remote--sentinel
-                     agent-remote--log)))
+                   '(emacs-mobile-bridge--filter emacs-mobile-bridge--sentinel
+                     emacs-mobile-bridge--accept)))
     (pcase-let ((`(,after ,before ,_original) (plist-get report :tab-bar)))
       (should (memq 'agent-tab-bar-format-sessions before))
       (should (equal after before)))

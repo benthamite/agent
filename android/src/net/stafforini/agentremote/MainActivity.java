@@ -6,7 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Insets;
+import net.stafforini.mobilebridge.MobileView;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -14,7 +14,6 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.RenderProcessGoneDetail;
@@ -23,7 +22,6 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -97,26 +95,8 @@ public class MainActivity extends Activity {
     super.onCreate(state);
 
     FrameLayout root = new FrameLayout(this);
-    // Edge-to-edge is enforced from API 35, which makes adjustResize a
-    // no-op; pad for the system bars and the IME ourselves instead.
-    root.setOnApplyWindowInsetsListener((v, insets) -> {
-      Insets i = insets.getInsets(WindowInsets.Type.systemBars()
-          | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-      v.setPadding(i.left, i.top, i.right, i.bottom);
-      return WindowInsets.CONSUMED;
-    });
-
     web = new WebView(this);
-    WebSettings s = web.getSettings();
-    s.setJavaScriptEnabled(true);
-    s.setDomStorageEnabled(true);
-    s.setAllowFileAccess(false);
-    s.setAllowContentAccess(false);
-    s.setSupportMultipleWindows(false);
-    s.setJavaScriptCanOpenWindowsAutomatically(false);
-    s.setGeolocationEnabled(false);
-    s.setSupportZoom(false);
-    web.setDownloadListener((url, ua, disposition, mime, length) -> { });
+    MobileView.configure(root, web, true);
     web.setWebViewClient(new Client());
     web.setWebChromeClient(new FilePicker());
     web.addJavascriptInterface(new Bridge(), "AgentApp");
@@ -528,18 +508,8 @@ public class MainActivity extends Activity {
     backCallbackRegistered = want;
   }
 
-  private static int effectivePort(Uri u) {
-    if (u.getPort() != -1) {
-      return u.getPort();
-    }
-    return "https".equals(u.getScheme()) ? 443 : 80;
-  }
-
   private boolean sameOrigin(Uri u) {
-    return base != null
-        && base.getScheme().equalsIgnoreCase(String.valueOf(u.getScheme()))
-        && base.getHost().equalsIgnoreCase(String.valueOf(u.getHost()))
-        && effectivePort(base) == effectivePort(u);
+    return MobileView.sameOrigin(base, u);
   }
 
   /** Hand URI to the browser if it is an http or https address. */

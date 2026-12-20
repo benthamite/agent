@@ -77,16 +77,16 @@ The request asks the server to close the connection after answering."
 
 (ert-deftest agent-remote-test-parse-incomplete-headers ()
   "A request whose headers have not all arrived is not parsed."
-  (should-not (agent-remote--parse-request "GET / HTTP/1.1\r\nHost: x\r\n")))
+  (should-not (emacs-mobile-bridge-parse "GET / HTTP/1.1\r\nHost: x\r\n")))
 
 (ert-deftest agent-remote-test-parse-waits-for-body ()
   "A request whose body is shorter than its Content-Length is not parsed."
-  (should-not (agent-remote--parse-request
+  (should-not (emacs-mobile-bridge-parse
                "POST /api/send HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc")))
 
 (ert-deftest agent-remote-test-parse-complete-request ()
   "A complete request yields its method, path, query, headers and body."
-  (let ((request (agent-remote--parse-request
+  (let ((request (emacs-mobile-bridge-parse
                   (concat "POST /api/output?id=%2Afoo%20bar%2A HTTP/1.1\r\n"
                           "Host: h:1\r\nContent-Length: 2\r\n\r\nhi"))))
     (should (equal (plist-get request :method) "POST"))
@@ -98,7 +98,7 @@ The request asks the server to close the connection after answering."
 (ert-deftest agent-remote-test-parse-utf8-body ()
   "Content-Length counts bytes, and the body is decoded as UTF-8."
   (let* ((bytes (encode-coding-string "{\"text\":\"¿sí?\"}" 'utf-8-unix))
-         (request (agent-remote--parse-request
+         (request (emacs-mobile-bridge-parse
                    (concat (format "POST /api/send HTTP/1.1\r\nContent-Length: %d\r\n\r\n"
                                    (length bytes))
                            bytes))))
@@ -143,15 +143,15 @@ RESPONSE is bound to a function returning the text received so far."
 (ert-deftest agent-remote-test-parse-length-and-keep-alive ()
   "A parsed request says how long it is and whether its connection stays."
   (let* ((first "GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
-         (request (agent-remote--parse-request (concat first "GET /b"))))
+         (request (emacs-mobile-bridge-parse (concat first "GET /b"))))
     (should (= (plist-get request :length) (length first)))
     (should (plist-get request :keep-alive)))
-  (should-not (plist-get (agent-remote--parse-request
+  (should-not (plist-get (emacs-mobile-bridge-parse
                           "GET / HTTP/1.1\r\nConnection: Close\r\n\r\n")
                          :keep-alive))
-  (should-not (plist-get (agent-remote--parse-request "GET / HTTP/1.0\r\n\r\n")
+  (should-not (plist-get (emacs-mobile-bridge-parse "GET / HTTP/1.0\r\n\r\n")
                          :keep-alive))
-  (should (plist-get (agent-remote--parse-request
+  (should (plist-get (emacs-mobile-bridge-parse
                       "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
                      :keep-alive)))
 
@@ -189,8 +189,8 @@ RESPONSE is bound to a function returning the text received so far."
 
 (ert-deftest agent-remote-test-idle-connection-is-closed ()
   "A connection with no request for the idle timeout is closed."
-  (agent-remote-test--with-server
-    (let ((agent-remote--idle-timeout 0.2))
+  (let ((agent-remote--idle-timeout 0.2))
+    (agent-remote-test--with-server
       (agent-remote-test--with-client client response
         (process-send-string client (agent-remote-test--get "/api/icons"))
         (agent-remote-test--await
@@ -279,7 +279,7 @@ RESPONSE is bound to a function returning the text received so far."
   (agent-remote-test--with-server
     (let* ((port (process-contact agent-remote--server :service))
            (server-side nil))
-      (cl-letf (((symbol-function 'agent-remote--filter)
+      (cl-letf (((symbol-function 'emacs-mobile-bridge--filter)
                  (lambda (proc _data) (setq server-side proc))))
         (let ((client (make-network-process
                        :name "agent-remote-test-client" :host "127.0.0.1"
@@ -292,7 +292,7 @@ RESPONSE is bound to a function returning the text received so far."
       (with-timeout (5 (error "Server never saw the hang-up"))
         (while (process-live-p server-side)
           (accept-process-output nil 0.05)))
-      (agent-remote--respond
+      (emacs-mobile-bridge-respond
        server-side (list "200 OK" "text/plain" (make-string 200000 ?x))))))
 
 (ert-deftest agent-remote-test-respond-on-live-connection-signals ()
@@ -300,7 +300,7 @@ RESPONSE is bound to a function returning the text received so far."
   (cl-letf (((symbol-function 'process-send-string)
              (lambda (&rest _) (error "Boom")))
             ((symbol-function 'process-live-p) (lambda (_) t)))
-    (should-error (agent-remote--respond 'proc (list "200 OK" "text/plain" "")))))
+    (should-error (emacs-mobile-bridge-respond 'proc (list "200 OK" "text/plain" "")))))
 
 (ert-deftest agent-remote-test-rejects-foreign-host ()
   "A request naming another host is refused, defeating DNS rebinding."

@@ -74,9 +74,21 @@ record is data only: nothing of it is written in the task's body."
 (defcustom agent-decision-commands nil
   "Commands a decision may run as the effect of an option.
 A decision naming any other command is refused, and none of its options
-can be chosen.  Each command is called interactively with point on the
-task's heading, and asks no confirmation of its own: the answer is the
-confirmation."
+can be chosen.  Each command runs with point on the task's heading,
+interactively unless on `agent-decision-async-commands'.  The answer
+itself is the confirmation."
+  :type '(repeat function)
+  :group 'agent-decision)
+
+(defcustom agent-decision-async-commands nil
+  "Allowed commands that must report the outcome of an answer later.
+Membership here grants no permission.  Each command must also be on
+`agent-decision-commands' and be the only effect chosen for that task.
+It receives one argument, a function to call exactly once, even after
+a timeout.  Call it with `done', or with `refused', `superseded' or
+`uncertain' and a reason.  Only a refusal before any action is safe
+to offer again.  A command can signal a `user-error' before starting.
+The callback can run before the command returns."
   :type '(repeat function)
   :group 'agent-decision)
 
@@ -382,11 +394,13 @@ RECORD is the decision, DRAFTS the text of each of its sends, as
 `agent-decision-drafts' returns it, COMMENTS non-nil when it takes a
 comment and CALLBACK the function that gets the answer.  INDEX is the
 item shown, and CHOICES the options chosen for the items before it, as
-\(ITEM . OPTION), last first."
-  record drafts comments callback (index 0) choices)
+\(ITEM . OPTION), last first.  TASKS holds the labels to show above
+each question, separate from the decision on disk."
+  record drafts comments callback (index 0) choices tasks)
 
-(defun agent-decision-ask (record drafts comments callback)
+(defun agent-decision-ask (record drafts comments callback &optional tasks)
   "Show RECORD, a decision, in a menu, and pass the user's answer to CALLBACK.
+TASKS is a list of task labels to show above every question.
 DRAFTS maps each send of RECORD to the text it would send, as
 `agent-decision-drafts' returns it, and the menu shows the text under
 the option.  The menu, `agent-decision-menu', shows one item at a time,
@@ -403,7 +417,7 @@ completed it, with (answer . CHOICES), where CHOICES is a list of
   (transient-setup 'agent-decision-menu nil nil
                    :scope (agent-decision--asking-create
                            :record record :drafts drafts :comments comments
-                           :callback callback)))
+                           :callback callback :tasks tasks)))
 
 (transient-define-prefix agent-decision-menu ()
   "Answer the decision of a task.
@@ -467,10 +481,12 @@ on its own, it has no decision to show."
     (agent-decision--heading asking)))
 
 (defun agent-decision--heading (asking)
-  "Return the question ASKING shows, with its place among several."
+  "Return the tasks and question ASKING shows, with its place among several."
   (let ((count (length (agent-decision-items
                         (agent-decision--asking-record asking)))))
-    (concat (propertize (agent-decision-get (agent-decision--asking-item asking)
+    (concat (when-let* ((tasks (agent-decision--asking-tasks asking)))
+              (concat (mapconcat #'identity tasks "\n") "\n"))
+            (propertize (agent-decision-get (agent-decision--asking-item asking)
                                             'question)
                         'face 'transient-heading)
             (if (> count 1)

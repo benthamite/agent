@@ -50,6 +50,7 @@
 (require 'agent)
 (require 'agent-report)
 (require 'iso8601)
+(require 'emacs-mobile-bridge)
 (require 'url-util)
 
 ;;;; Forward declarations
@@ -295,17 +296,12 @@ The server starts even when Tailscale is disconnected; the address
 requests must name is looked up when the first request arrives."
   (agent-remote--stop)
   (setq agent-remote--server
-        (make-network-process
-         :name "agent-remote"
-         :server agent-remote--backlog
-         :host agent-remote-listen-address
-         :service agent-remote-port
-         :family 'ipv4
-         :coding 'binary
-         :noquery t
-         :filter #'agent-remote--filter
-         :sentinel #'agent-remote--sentinel
-         :log #'agent-remote--log))
+        (emacs-mobile-bridge-start
+         "agent-remote" agent-remote-port
+         #'agent-remote--peer-allowed-p #'agent-remote--dispatch
+         :host agent-remote-listen-address :backlog agent-remote--backlog
+         :limit (+ agent-remote--attachment-limit (* 1024 1024))
+         :idle agent-remote--idle-timeout :headers #'agent-remote--headers))
   (let ((authority (ignore-error user-error (agent-remote--authority))))
     (message "agent-remote: serving %s"
              (if authority
@@ -328,15 +324,12 @@ Signal a `user-error' when the host cannot be determined."
   "Stop the remote-control server if it is running.
 Requests still waiting for a notification are answered first."
   (agent-remote--wake-notification-waiters)
-  (mapc #'agent-remote--close (agent-remote--connections))
-  (when (process-live-p agent-remote--server)
-    (delete-process agent-remote--server))
+  (emacs-mobile-bridge-stop agent-remote--server)
   (setq agent-remote--server nil))
 
-(defun agent-remote--connections ()
-  "Return the open connections the server accepted."
-  (seq-filter (lambda (proc) (process-get proc :agent-remote-connection))
-              (process-list)))
+(defun agent-remote--headers ()
+  "Return the application version for this reply."
+  (list (cons "X-Agent-Remote-Version" (agent-remote--version))))
 
 (defun agent-remote--host ()
   "Return the address to listen on.
@@ -360,13 +353,6 @@ Signal an error when Tailscale is unavailable or not connected."
     address))
 
 ;;;; HTTP transport
-
-(defun agent-remote--log (_server connection _message)
-  "Close CONNECTION unless it comes from `agent-remote-allowed-networks'.
-Mark one that stays, so that stopping the server can close it."
-  (if (agent-remote--peer-allowed-p (process-contact connection :remote))
-      (process-put connection :agent-remote-connection t)
-    (delete-process connection)))
 
 (defun agent-remote--peer-allowed-p (address)
   "Return non-nil when ADDRESS lies in `agent-remote-allowed-networks'.
@@ -392,145 +378,6 @@ whose final element is the port."
   "Return the first four octets of vector ADDRESS as one integer."
   (+ (ash (aref address 0) 24) (ash (aref address 1) 16)
      (ash (aref address 2) 8) (aref address 3)))
-
-(defun agent-remote--sentinel (proc _event)
-  "Delete connection PROC once it has closed."
-  (unless (process-live-p proc)
-    (agent-remote--close proc)))
-
-(defun agent-remote--close (proc)
-  "Close connection PROC and cancel its idle timer."
-  (agent-remote--cancel-idle-timer proc)
-  (delete-process proc))
-
-(defun agent-remote--filter (proc data)
-  "Accumulate DATA from connection PROC and answer complete requests."
-  (process-put proc :input (concat (or (process-get proc :input) "") data))
-  (agent-remote--serve proc))
-
-(defun agent-remote--serve (proc)
-  "Answer the next complete request in connection PROC's input, if any.
-Requests on one connection are answered in the order they arrived: one
-that arrives while another is still unanswered waits in the input."
-  (unless (process-get proc :busy)
-    (when-let* ((input (process-get proc :input))
-                (request (agent-remote--parse-request input)))
-      (process-put proc :input (substring input (plist-get request :length)))
-      (process-put proc :busy t)
-      (agent-remote--cancel-idle-timer proc)
-      (let ((response (agent-remote--dispatch request))
-            (finish (lambda (reply)
-                      (agent-remote--finish proc request reply))))
-        (if (eq (car response) :defer)
-            (funcall (cadr response) finish)
-          (funcall finish response))))))
-
-(defun agent-remote--finish (proc request response)
-  "Send RESPONSE to REQUEST on connection PROC, then serve its next request.
-The connection stays open when REQUEST allows it.  Every new
-connection from the phone has to be passed by the machine's network
-filters before Emacs sees it, which took up to 23 seconds on a busy
-machine on 13 Dec 2026, longer than the phone waits; a request on a
-connection that is already open is not held."
-  (let ((keep (plist-get request :keep-alive)))
-    (agent-remote--respond proc response keep)
-    (when (and keep (process-live-p proc))
-      (process-put proc :busy nil)
-      (agent-remote--start-idle-timer proc)
-      (agent-remote--serve proc))))
-
-(defun agent-remote--start-idle-timer (proc)
-  "Close connection PROC after `agent-remote--idle-timeout' idle seconds."
-  (process-put proc :idle-timer
-               (run-at-time agent-remote--idle-timeout nil
-                            #'agent-remote--close proc)))
-
-(defun agent-remote--cancel-idle-timer (proc)
-  "Cancel the idle timer of connection PROC, if it has one."
-  (when-let* ((timer (process-get proc :idle-timer)))
-    (cancel-timer timer)
-    (process-put proc :idle-timer nil)))
-
-(defun agent-remote--parse-request (input)
-  "Parse the raw HTTP request INPUT, or return nil if it is incomplete.
-The result is a plist with `:method', `:path', `:query', `:headers'
-and `:body'.  Header names are downcased; the body is decoded as UTF-8.
-`:length' is how many bytes of INPUT the request takes, and
-`:keep-alive' whether the client will send more requests on the same
-connection."
-  (when-let* ((end (string-search "\r\n\r\n" input)))
-    (let* ((lines (split-string (substring input 0 end) "\r\n"))
-           (request-line (split-string (car lines) " "))
-           (headers (agent-remote--parse-headers (cdr lines)))
-           (length (string-to-number
-                    (or (cdr (assoc "content-length" headers)) "0")))
-           (body-start (+ end 4)))
-      (when (>= (- (length input) body-start) length)
-        (let ((target (or (nth 1 request-line) "/")))
-          (list :method (car request-line)
-                :path (car (split-string target "?"))
-                :query (url-parse-query-string
-                        (or (cadr (split-string target "?")) ""))
-                :headers headers
-                :body (decode-coding-string
-                       (substring input body-start (+ body-start length))
-                       'utf-8-unix)
-                :length (+ body-start length)
-                :keep-alive (agent-remote--keep-alive-p
-                             (nth 2 request-line) headers)))))))
-
-(defun agent-remote--keep-alive-p (version headers)
-  "Return non-nil when a request leaves its connection open afterwards.
-VERSION is the request line's protocol version and HEADERS the parsed
-headers.  HTTP/1.1 keeps the connection unless the Connection header
-says `close'; older versions close it unless that header says
-`keep-alive'."
-  (let ((connection (downcase (or (cdr (assoc "connection" headers)) ""))))
-    (if (equal version "HTTP/1.1")
-        (not (string-match-p "\\bclose\\b" connection))
-      (string-match-p "\\bkeep-alive\\b" connection))))
-
-(defun agent-remote--parse-headers (lines)
-  "Return an alist of downcased header names to values from LINES."
-  (delq nil
-        (mapcar (lambda (line)
-                  (when (string-match "\\`\\([^:]+\\):[ \t]*\\(.*\\)\\'" line)
-                    (cons (downcase (match-string 1 line))
-                          (match-string 2 line))))
-                lines)))
-
-(defun agent-remote--respond (proc response &optional keep)
-  "Send RESPONSE to connection PROC and close it, or keep it open if KEEP.
-RESPONSE is a list (STATUS CONTENT-TYPE BODY), BODY being a string.
-
-A client may hang up before the response is written, as a phone does
-when the page is closed or the network drops mid-request.  Writing to
-the closed connection then fails and Emacs deletes PROC, which leaves
-nobody to answer, so that failure is dropped.  An error on a
-connection that is still live is re-signaled."
-  (pcase-let* ((`(,status ,type ,body) response)
-               (bytes (encode-coding-string body 'utf-8-unix)))
-    (condition-case err
-        (progn
-          (process-send-string
-           proc
-           (concat (format "HTTP/1.1 %s\r\n" status)
-                   (format "Content-Type: %s\r\n" type)
-                   (format "Content-Length: %d\r\n" (length bytes))
-                   "Cache-Control: no-store\r\n"
-                   (format "X-Agent-Remote-Version: %s\r\n"
-                           (agent-remote--version))
-                   "X-Content-Type-Options: nosniff\r\n"
-                   (if keep
-                       (format "Connection: keep-alive\r\nKeep-Alive: timeout=%d\r\n\r\n"
-                               agent-remote--idle-timeout)
-                     "Connection: close\r\n\r\n")
-                   bytes))
-          (unless keep
-            (process-send-eof proc)))
-      (error
-       (when (process-live-p proc)
-         (signal (car err) (cdr err)))))))
 
 ;;;; Routing
 
@@ -618,8 +465,7 @@ must call it exactly once, without signaling."
 Every response carries it, and the page compares it with the one it was
 served with: a phone that kept an older page open across an update then
 reloads instead of misreading the newer API's answers."
-  (concat (substring agent-remote--library-hash 0 12)
-          (substring (agent-remote--page-hash) 0 12)))
+  (emacs-mobile-bridge-version agent-remote--library-hash (agent-remote--page-hash)))
 
 (defun agent-remote--page-hash ()
   "Return the page file's MD5, rehashing only when the file changes."
@@ -778,7 +624,12 @@ reply then, empty."
             (funcall send (agent-remote--json
                            (agent-remote--notifications-reply after)))))
     (setq timer (run-at-time agent-remote--notification-wait nil waiter))
-    (push waiter agent-remote--notification-waiters)))
+    (push waiter agent-remote--notification-waiters)
+    (list :cancel
+          (lambda ()
+            (cancel-timer timer)
+            (setq agent-remote--notification-waiters
+                  (delq waiter agent-remote--notification-waiters))))))
 
 ;;;; Session API
 
