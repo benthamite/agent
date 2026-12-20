@@ -2744,46 +2744,72 @@ See `agent-decision-task-functions'."
       (agent--org-entry-marker)
       (user-error "Call this on an Org task or on an agenda line")))
 
+(defun agent-auto--decision-subject (marker)
+  "Return the identity and visible context of the task at MARKER.
+Keep the full file and directory for comparison, even for a task
+without an ID.  Reading the task for the menu must not give it one."
+  (agent-auto--at-task
+   marker
+   (lambda ()
+     (list :file (or buffer-file-name (buffer-name)) :line (line-number-at-pos)
+           :id (org-entry-get nil "ID") :directory (agent-auto--task-directory)
+           :outline (mapcar #'substring-no-properties (org-get-outline-path t))))))
+
+(defun agent-auto--decision-label (subject)
+  "Return a single line identifying SUBJECT for the decision menu."
+  (let* ((directory (plist-get subject :directory))
+         (project (and directory (file-name-nondirectory (directory-file-name directory))))
+         (outline (plist-get subject :outline)))
+    (format "%s  (%s:%d)"
+            (string-join (if (or (not project) (equal project (car outline)))
+                             outline
+                           (cons project outline))
+                         " › ")
+            (file-name-nondirectory (plist-get subject :file))
+            (plist-get subject :line))))
+
 (defun agent-auto--decide-at (marker)
   "Ask the user's answer to the decision of the task at MARKER, to act on it.
 The menu that asks it acts on the answer when it is complete; see
 `agent-auto--answered'."
   (let* ((record (agent-auto--at-task-saving marker #'agent-auto--open-decision))
+         (subject (agent-auto--decision-subject marker))
          (drafts (agent-auto--at-task
                   marker (lambda () (agent-decision-drafts record))))
          (comments (agent-auto--at-task
                     marker (lambda () (agent-auto--comments-p record)))))
     (agent-decision-ask record drafts comments
                         (lambda (reply)
-                          (agent-auto--answered marker record drafts reply)))))
+                          (agent-auto--answered marker record drafts reply subject))
+                        (list (agent-auto--decision-label subject)))))
 
-(defun agent-auto--answered (marker record drafts reply)
+(defun agent-auto--answered (marker record drafts reply subject)
   "Act on REPLY, the user's answer to RECORD, the decision of the task at MARKER.
-DRAFTS is the text of each send, as the menu showed it.  REPLY is what
-`agent-decision-ask' passes on."
+DRAFTS is the text of each send, and SUBJECT the task the menu showed.
+REPLY is what `agent-decision-ask' passes on."
   (unwind-protect
       (progn
-        (agent-auto--still-open marker record)
+        (agent-auto--still-open marker record subject)
         (pcase reply
           (`(answer . ,choices)
            (agent-auto--carry-approved
-            marker record (agent-decision-answer record choices drafts)))
+            marker record (agent-decision-answer record choices drafts) subject))
           (`(comment . ,text)
            (agent-auto--carry-approved
-            marker record (agent-decision-comment record text)))
+            marker record (agent-decision-comment record text) subject))
           (`(drop)
            (agent-auto--at-task-saving marker #'agent-decision-drop)
            (message "Dropped the decision"))))
     (set-marker marker nil)))
 
-(defun agent-auto--carry-approved (marker record answered)
+(defun agent-auto--carry-approved (marker record answered subject)
   "Carry out ANSWERED, RECORD answered, on the task at MARKER, once approved.
-What the answer gives a session is shown to the user first, when it
-needs his approval, and carried out only if he approves it and RECORD
-is still the task's open decision then; see `agent-auto--answer-plan'."
+SUBJECT identifies the task the user saw.  When an answer needs approval,
+show the text first and act only if the user approves it and RECORD is
+still the task's open decision.  See `agent-auto--answer-plan'."
   (let ((approval (car (agent-auto--approve-some
                         (list (agent-auto--answer-plan marker answered))))))
-    (agent-auto--still-open marker record)
+    (agent-auto--still-open marker record subject)
     (agent-auto--carry-out marker answered approval)))
 
 (defun agent-auto--answer-plan (marker record)
@@ -2846,17 +2872,19 @@ be read, it is not open, it names a command not on
       (user-error "This decision is out of date (%s); press the key again once the task shows the new one" stale))
     record))
 
-(defun agent-auto--still-open (marker record)
+(defun agent-auto--still-open (marker record subject)
   "Signal a `user-error' unless RECORD is still the open decision at MARKER.
+The task must still match SUBJECT, the one shown in the menu.
 Timers run while the menu waits, and one can answer, replace or mark
 stale the decision being answered."
-  (let ((now (agent-auto--at-task marker #'agent-decision-read)))
-    (unless (and now
-                 (equal (agent-decision-get now 'id)
-                        (agent-decision-get record 'id))
+  (let ((now (and (marker-buffer marker)
+                  (agent-auto--at-task marker #'agent-decision-read))))
+    (unless (and now (equal now record)
+                 (equal subject (agent-auto--decision-subject marker))
                  (equal (agent-decision-state now) "open")
                  (not (agent-decision-get now 'stale)))
-      (user-error "The decision changed while you answered; nothing was done"))))
+      (user-error "The decision changed while you answered; nothing was done"))
+    (agent-auto--at-task marker #'agent-auto--open-decision)))
 
 (defun agent-auto--comments-p (record)
   "Return non-nil when the user may comment on RECORD, a decision.
@@ -3245,11 +3273,12 @@ the draft of that task, read when the menu opens, as for one task; see
 `agent-decision-drafts'.  The marks are then cleared."
   (let* ((markers (agent-auto--marked-tasks))
          (records (mapcar #'agent-auto--marked-decision markers))
+         (subjects (mapcar #'agent-auto--decision-subject markers))
          (drafts (cl-mapcar #'agent-auto--marked-drafts markers records))
          (common (agent-auto--common-options records))
          (agenda (current-buffer)))
     (agent-auto--read-common
-     records common
+     records common subjects
      (lambda (choice)
        (unwind-protect
            (let* ((answers
@@ -3262,7 +3291,7 @@ the draft of that task, read when the menu opens, as for one task; see
                   (approvals (agent-auto--approve-some
                               (cl-mapcar #'agent-auto--answer-plan
                                          markers answers))))
-             (cl-mapc #'agent-auto--still-open markers records)
+             (cl-mapc #'agent-auto--still-open markers records subjects)
              (cl-mapc #'agent-auto--carry-out markers answers approvals)
              (when (buffer-live-p agenda)
                (with-current-buffer agenda
@@ -3314,8 +3343,9 @@ Two options are the same when their labels and effects are.  Signal a
                        (equal (agent-decision-effect one)
                               (agent-decision-effect other))))))
 
-(defun agent-auto--read-common (records common callback)
+(defun agent-auto--read-common (records common subjects callback)
   "Ask which of the options COMMON answers the decisions RECORDS.
+Show the tasks in SUBJECTS above the question.
 The option is recommended when every decision recommends it.  CALLBACK
 is called with the option chosen."
   (let* ((recommended
@@ -3343,7 +3373,8 @@ is called with the option chosen."
                           (pcase reply
                             (`(answer (0 . ,index))
                              (funcall callback (nth index common)))
-                            (_ (user-error "Drop the decisions of marked tasks one at a time")))))))
+                            (_ (user-error "Drop the decisions of marked tasks one at a time"))))
+                        (mapcar #'agent-auto--decision-label subjects))))
 
 ;;;;; A session's decision
 

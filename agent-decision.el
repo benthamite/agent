@@ -382,11 +382,13 @@ RECORD is the decision, DRAFTS the text of each of its sends, as
 `agent-decision-drafts' returns it, COMMENTS non-nil when it takes a
 comment and CALLBACK the function that gets the answer.  INDEX is the
 item shown, and CHOICES the options chosen for the items before it, as
-\(ITEM . OPTION), last first."
-  record drafts comments callback (index 0) choices)
+\(ITEM . OPTION), last first.  TASKS holds the labels to show above
+each question, separate from the decision on disk."
+  record drafts comments callback (index 0) choices tasks)
 
-(defun agent-decision-ask (record drafts comments callback)
+(defun agent-decision-ask (record drafts comments callback &optional tasks)
   "Show RECORD, a decision, in a menu, and pass the user's answer to CALLBACK.
+TASKS is a list of task labels to show above every question.
 DRAFTS maps each send of RECORD to the text it would send, as
 `agent-decision-drafts' returns it, and the menu shows the text under
 the option.  The menu, `agent-decision-menu', shows one item at a time,
@@ -403,7 +405,7 @@ completed it, with (answer . CHOICES), where CHOICES is a list of
   (transient-setup 'agent-decision-menu nil nil
                    :scope (agent-decision--asking-create
                            :record record :drafts drafts :comments comments
-                           :callback callback)))
+                           :callback callback :tasks tasks)))
 
 (transient-define-prefix agent-decision-menu ()
   "Answer the decision of a task.
@@ -467,10 +469,12 @@ on its own, it has no decision to show."
     (agent-decision--heading asking)))
 
 (defun agent-decision--heading (asking)
-  "Return the question ASKING shows, with its place among several."
+  "Return the tasks and question ASKING shows, with its place among several."
   (let ((count (length (agent-decision-items
                         (agent-decision--asking-record asking)))))
-    (concat (propertize (agent-decision-get (agent-decision--asking-item asking)
+    (concat (when-let* ((tasks (agent-decision--asking-tasks asking)))
+              (concat (mapconcat #'identity tasks "\n") "\n"))
+            (propertize (agent-decision-get (agent-decision--asking-item asking)
                                             'question)
                         'face 'transient-heading)
             (if (> count 1)

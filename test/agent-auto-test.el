@@ -5360,6 +5360,43 @@ press of the key is refused."
       (should (equal agent-auto-test--commanded '("Fix it")))
       (should-not agent-auto-test--started))))
 
+(ert-deftest agent-auto-test-decide-shows-the-task-and-rechecks-it ()
+  "Two equal questions show their tasks, and a late answer cannot move."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Accounts\n** TODO Reply to Ann\n** TODO Reply to Ben\n")
+    (let ((agent-decision-commands '(agent-auto-test--nothing-needed))
+          (agent-auto-test--commanded nil)
+          (agent-decision-functions nil)
+          (agent-todo-directory-property nil)
+          (json (agent-auto-test--decision-json
+                 "engine" "chat:145" (list agent-auto-test--command-option) 0))
+          menus)
+      (cl-letf (((symbol-function 'transient-setup)
+                 (lambda (_prefix _layout _edit &rest args)
+                   (push (plist-get args :scope) menus))))
+        (dolist (name '("Ann" "Ben"))
+          (goto-char (point-min))
+          (search-forward (concat "Reply to " name))
+          (org-back-to-heading t)
+          (org-entry-put nil agent-decision-property json)
+          (agent-auto--decide-at (point-marker))
+          (let ((heading (agent-decision--heading (car menus))))
+            (should (string-search "Accounts" heading))
+            (should (string-search (concat "Reply to " name) heading))
+            (should (string-search "Send this reply?" heading)))))
+      (goto-char (point-min))
+      (search-forward "Reply to Ann")
+      (replace-match "Reply to Eve")
+      (goto-char (point-min))
+      (search-forward "Reply to Ben")
+      (org-entry-put nil agent-decision-property
+                     (string-replace "Send this reply?" "Changed?" json))
+      (dolist (asking menus)
+        (should-error (funcall (agent-decision--asking-callback asking) '(answer (0 . 0)))
+                      :type 'user-error))
+      (should-not agent-auto-test--commanded))))
+
 (ert-deftest agent-auto-test-decide-refuses-a-command-not-allowed ()
   "Refuse a decision that names a command not on `agent-decision-commands'.
 None of its options can be chosen, and nothing is run."

@@ -231,10 +231,10 @@ suffixes name it, or as an event: 13 for \"RET\" and a character for
 itself.  Each is pressed in turn, as the menu would run the suffix the
 menu shows for it, from the keyboard; a key the menu does not show
 signals an error, and \"q\" quits, answering nothing."
-  (lambda (record drafts comments callback)
+  (lambda (record drafts comments callback &optional tasks)
     (let ((asking (agent-decision--asking-create
                    :record record :drafts drafts :comments comments
-                   :callback callback)))
+                   :callback callback :tasks tasks)))
       (cl-letf (((symbol-function 'agent-decision--menu-asking)
                  (lambda () asking)))
         (catch 'agent-test-helper--quit

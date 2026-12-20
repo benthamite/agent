@@ -474,6 +474,11 @@ The session is yours once you step in. Submitting a prompt in it, at any moment,
 
 A decision is a record on a task of what only you can decide, with the same shape whoever proposes it: a program that files tasks, or a session that needs you. It has one or more items, each a question with its options, one of them perhaps recommended, with the reason, and each option has an effect, which says what choosing it does. You answer it with one key, ~agent-decide~ ([[#h:auto-commands][Unattended task commands]]), and the answer is carried out: you never type "yes" into a session or edit the task to approve.
 
+The menu names the task above every question. It shows the project directory name when available, the outline leading to the task and its file and line. With several marked tasks you see each of them. If a title, location or decision changes while you read, the answer stops before any of those tasks is acted on. Press the key again to review the current question.
+
+#+findex: agent-decision-ask
+When calling ~agent-decision-ask~ from Lisp, you can pass a list of task labels as its optional fifth argument. The menu keeps them separate from the decision stored on the task.
+
 #+vindex: agent-decision-property
 The record is one line of JSON in the task's property ~agent-decision-property~, =AGENT_DECISION= by default:
 
