@@ -948,6 +948,33 @@ gets its own lowest one."
          (unless (eq (and value t) (agent-codex-fast-p))
            (codex--app-server-toggle-fast-mode)))))))
 
+(declare-function codex--app-server-send-request "codex-app-server")
+(defvar codex--app-server-current-reasoning-effort)
+(defvar codex--app-server-service-tier)
+
+(cl-defmethod agent--prepare-exit-settings ((_backend (eql 'codex))
+                                             buffer hold done)
+  "Set medium effort and standard speed for BUFFER's cleanup turns.
+Call DONE once the server acknowledges the thread change, provided HOLD
+still belongs to the chain.  Leave the account configuration alone."
+  (with-current-buffer buffer
+    (if (not (derived-mode-p 'codex-app-server-mode))
+        (progn
+          (message "Agent cannot change a terminal Codex session's exit settings")
+          nil)
+      (codex--app-server-send-request
+       "thread/settings/update"
+       `((threadId . ,codex--app-server-thread-id) (serviceTier . nil))
+       (lambda (_result failure)
+         (when (agent--before-exit-hold-p buffer hold)
+           (with-current-buffer buffer
+             (unless failure
+               (setq-local codex--app-server-service-tier "default"
+                           codex-reasoning-effort "medium"
+                           codex--app-server-current-reasoning-effort "medium"))
+             (funcall done (and failure (format "Codex settings: %S" failure)))))))
+      t)))
+
 (defun agent-codex-fast-p ()
   "Return t when the current Codex session is in fast mode, else nil.
 Its service tier is the one chosen in the session, where Emacs knows it,

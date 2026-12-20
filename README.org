@@ -1034,6 +1034,13 @@ When a turn is active, Agent waits for it to finish before it submits the first
 before-exit skill, so the skill cannot steer or abort the user's turn.  A
 backend that reports both a stop and a later idle-prompt notification for one
 turn advances the chain only once.
+
+With =x=, a Codex app-server session switches to medium effort and turns
+off fast mode before the first cleanup step or skill. This leaves account
+defaults unchanged. If the server rejects the change, Agent stops the
+exit and reports the error. Terminal Codex sessions keep their settings.
+An exit with no cleanup work, including =X=, skips the change.
+
 Once a forced session close proceeds, Agent kills the target buffer without
 running buffer-local kill-query prompts, so stale session buffers do not survive
 restart or exit workflows.

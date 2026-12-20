@@ -15,6 +15,51 @@
 (require 'agent-util)
 (require 'wid-edit)
 
+(ert-deftest agent-codex-test-exit-settings ()
+  "Wait for thread settings before cleanup and ignore a cancelled request."
+  (dolist (cancel '(nil t))
+    (with-temp-buffer
+      (setq major-mode 'codex-app-server-mode)
+      (setq-local agent--backend 'codex
+                  codex--app-server-thread-id "thread"
+                  codex--app-server-service-tier "fast"
+                  codex-reasoning-effort "high")
+      (let ((agent-before-exit-skill-names '("first" "second"))
+            (agent-before-exit-skill-directories nil)
+            (agent-before-exit-step-functions nil)
+            callback sent)
+        (cl-letf (((symbol-function 'agent--before-exit-start-watchdog) #'ignore)
+                  ((symbol-function 'agent--session-unstarted-p) #'ignore)
+                  ((symbol-function 'agent-session-display-state) (lambda (&rest _) 'busy))
+                  ((symbol-function 'agent--backend-affirms-idle-p) #'ignore)
+                  ((symbol-function 'agent--before-exit-ready-to-close-p) #'always)
+                  ((symbol-function 'codex--app-server-send-request)
+                   (lambda (method params reply)
+                     (should (equal method "thread/settings/update"))
+                     (should (equal params '((threadId . "thread") (serviceTier . nil))))
+                     (should-not callback)
+                     (setq callback reply)))
+                  ((symbol-function 'agent-submit-when-unlocked)
+                   (lambda (cmd &rest _)
+                     (should (equal codex-reasoning-effort "medium"))
+                     (should-not (agent-codex-fast-p))
+                     (push cmd sent))))
+          (should-not (agent-run-skill-before-exit 'codex (current-buffer)))
+          (should-not callback)
+          (agent--before-exit-transition (current-buffer) 'step)
+          (should callback)
+          (agent--before-exit-transition (current-buffer) 'step)
+          (should-not sent)
+          (when cancel (agent--before-exit-reset))
+          (funcall callback nil nil)
+          (if cancel
+              (progn
+                (should-not sent)
+                (should (equal codex-reasoning-effort "high")))
+            (should (equal sent '("$first")))
+            (agent--before-exit-transition (current-buffer) 'step)
+            (should (equal sent '("$second" "$first")))))))))
+
 ;;;; Account selection
 
 (ert-deftest agent-codex-test-handoff-file-default-matches-skill ()

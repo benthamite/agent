@@ -4984,7 +4984,7 @@ picker."
               (message "Session is busy; before-exit skills will start when it goes idle (watchdog in %ss)"
                        agent-before-exit-timeout)
               t)
-          (if (agent--before-exit-submit-next buffer)
+          (if (agent--before-exit-prepare backend buffer)
               t
             (agent--before-exit-reset)
             nil)))))))
@@ -5050,11 +5050,10 @@ advances it: the stop of an idle session is not that command's."
            (when (agent--before-exit-ready-to-close-p backend buffer)
              (setq agent--before-exit
                    (plist-put agent--before-exit :state 'running))
-             (if (agent--before-exit-submit-next buffer)
-                 (progn
-                   (agent--before-exit-restart-watchdog buffer)
-                   t)
-               (agent--before-exit-close buffer backend))))
+             (agent--before-exit-restart-watchdog buffer)
+             (unless (agent--before-exit-prepare backend buffer)
+               (agent--before-exit-close buffer backend))
+             t))
           ('running
            (when (agent--before-exit-ready-to-close-p backend buffer)
              (when (agent--before-exit-accept-receipt-p buffer)
@@ -5252,7 +5251,11 @@ it is still waiting."
   (when agent--before-exit
     (setq agent--before-exit
           (plist-put agent--before-exit :timer nil))
-    (unless (and (agent--before-exit-missed-stop-p buffer)
+    (when (and (plist-get agent--before-exit :held)
+               (eq (car (plist-get agent--before-exit :hold)) 'prepare))
+      (agent--before-exit-fail buffer '(:message "Exit settings timed out")))
+    (unless (and agent--before-exit
+                 (agent--before-exit-missed-stop-p buffer)
                  (agent--before-exit-step buffer))
       (when (agent--before-exit-awaiting-stop-p)
         (message "agent: before-exit skill timed out in %s; waiting for completion"
@@ -5286,6 +5289,31 @@ the input prompt."
   (agent-session-event buffer 'exit-request)
   (run-at-time 0 nil #'agent--exit-after-before-exit-skill backend buffer)
   t)
+
+(cl-defgeneric agent--prepare-exit-settings (_backend _buffer _hold _done)
+  "Prepare BACKEND session BUFFER for cleanup, returning nil if ready.
+For asynchronous changes return non-nil and call DONE with nil on success
+or a failure message.  Check HOLD before doing deferred work."
+  nil)
+
+(defun agent--before-exit-prepare (backend buffer)
+  "Let BACKEND prepare BUFFER before submitting its first cleanup command."
+  (let* ((hold (list 'prepare))
+         (done (lambda (failure)
+                 (when (agent--before-exit-release buffer hold)
+                   (with-current-buffer buffer
+                     (cond (failure (agent--before-exit-fail
+                                     buffer (list :message failure)))
+                           ((agent--before-exit-submit-next buffer)
+                            (agent--before-exit-restart-watchdog buffer))
+                           (t (agent--before-exit-close buffer backend))))))))
+    (setq agent--before-exit
+          (plist-put (plist-put agent--before-exit :hold hold) :held t))
+    (or (condition-case err
+            (agent--prepare-exit-settings backend buffer hold done)
+          (error (funcall done (error-message-string err)) t))
+        (and (agent--before-exit-release buffer hold)
+             (agent--before-exit-submit-next buffer)))))
 
 (defun agent--before-exit-submit-next (buffer)
   "Submit the next queued before-exit step or skill in BUFFER.
