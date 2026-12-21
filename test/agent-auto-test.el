@@ -6096,6 +6096,39 @@ the text he read, so the task is refused, untagged, and says why."
       (should-not (agent-auto-test--tags file "Theirs"))
       (should-not (agent-auto-test--property file "Theirs" "AGENT_SESSION")))))
 
+(ert-deftest agent-auto-test-mobile-delegation-uses-only-reviewed-brief ()
+  "Execute the chosen backend and approved text without rewriting the task."
+  (require 'agent-mobile-task)
+  (agent-auto-test--with root
+    (let* ((file (agent-auto-test--file root (agent-auto-test--foreign-task root "Theirs")))
+           (agent-auto-approval-functions (list #'agent-auto-test--foreign-p))
+           (agent-auto-backend 'other)
+           (request '((action . "delegate") (backend . "stub") (text . "Only this."))))
+      (agent-register-backend 'other :buffer-p #'ignore :find-all-buffers #'ignore
+                              :start-session #'ignore)
+      (agent-auto-test--at
+       file "Theirs"
+       (lambda ()
+         (let ((view (agent-mobile-task-plan nil nil)))
+           (should (equal (plist-get view :backend) "other"))
+           (should (seq-contains-p (plist-get view :backends) "stub" #'equal))
+           (should (string-search "Body of Theirs." (plist-get view :brief))))
+         (should-error (agent-mobile-task-plan (cons '(backend . "missing") request) nil))
+         (should-error (agent-mobile-task-plan (cons '(text . "   ") request) nil))
+         (let* ((plan (agent-mobile-task-plan request nil))
+                (approval (agent-auto--approval-hash root "Only this.")))
+           (should (string-search "Only this." (plist-get plan :text)))
+           (should-not (string-search "Body of Theirs." (plist-get plan :text)))
+           (let ((agent-auto-backend 'stub))
+             (should-error (agent-auto--delegation-text '("stale" . "Only this.") approval))
+             (should (stringp (agent-auto--delegate-task
+                               (point-marker) approval (cons (agent-auto--task-text) "Different.")))))
+           (should-not agent-auto-test--started)
+           (should (equal "submitted" (funcall (plist-get plan :run))))
+           (should (equal (plist-get (cdar agent-auto-test--started) :initial-prompt)
+                          "Only this.\n\nStanding."))
+           (should (string-search "Body of Theirs." (agent-auto--task-text)))))))))
+
 (ert-deftest agent-auto-test-approval-binds-the-directory ()
   "Void an approval when the directory or the text is another."
   (agent-auto-test--with root

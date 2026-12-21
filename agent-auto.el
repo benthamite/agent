@@ -925,7 +925,18 @@ A session being started counts."
 
 ;;;; Starting
 
-(defun agent-auto--start (file directory &optional unsaved answer approval)
+(defun agent-auto--delegation-text (edit approval)
+  "Check EDIT against the current task and return the text for APPROVAL.
+EDIT is nil or the original task text paired with an edited brief.
+An edited brief always requires explicit approval."
+  (let ((source (agent-auto--task-text)))
+    (if (not edit) source
+      (unless (and approval (equal source (car edit))
+                   (stringp (cdr edit)) (not (string-blank-p (cdr edit))))
+        (user-error "Review the saved task and delegation text again"))
+      (cdr edit))))
+
+(defun agent-auto--start (file directory &optional unsaved answer approval edit)
   "Start a session in DIRECTORY on the task at point, which is in FILE.
 The task records the start before anything else happens, so that it is
 never started twice, and its buffer is then saved.  With UNSAVED non-nil
@@ -935,9 +946,13 @@ the brief.  APPROVAL is the user's approval of the task's text and
 ANSWER for DIRECTORY, as `agent-auto--approve' returns it, or nil; a
 task that needs one, and one given APPROVAL, is not started, with an
 error, unless APPROVAL is of the text and directory as they are now; see
-`agent-auto--unapproved'.  Return the link of the task to its session."
+`agent-auto--unapproved'.  For an edited delegation, EDIT pairs the
+original text with the approved replacement.  Return the session link."
+  (when (and edit answer) (user-error "Review a decision separately"))
   (when-let* ((problem (agent-auto--unapproved
-                        directory (agent-auto--task-text answer) approval)))
+                        directory (if edit (agent-auto--delegation-text edit approval)
+                                    (agent-auto--task-text answer))
+                        approval)))
     (error "No session was started: %s" problem))
   (let* ((backend (agent-auto--backend))
          (entry (agent-todo--collect-at-point))
@@ -950,7 +965,7 @@ error, unless APPROVAL is of the text and directory as they are now; see
     (agent-auto--launch link backend directory
                         (agent-todo--slug (plist-get entry :title))
                         (agent-auto--join
-                         (agent-auto--brief entry)
+                         (agent-auto--brief entry (cdr edit))
                          (agent-auto--decision-instructions decision-file)
                          answer)
                         decision-file)
@@ -986,10 +1001,10 @@ It is the one `agent-auto-backend' names, else the one
     (org-entry-put nil agent-auto-started-property
                    (format-time-string "[%Y-%m-%d %a %H:%M]"))))
 
-(defun agent-auto--brief (entry)
+(defun agent-auto--brief (entry &optional text)
   "Return the brief of a session on ENTRY, a plist of `:title' and `:body'.
-It is the task's heading and body, then `agent-auto-instructions'."
-  (let ((task (agent-todo--format-prompt entry)))
+Use the approved TEXT when supplied.  Append `agent-auto-instructions'."
+  (let ((task (or text (agent-todo--format-prompt entry))))
     (if (member agent-auto-instructions '(nil ""))
         task
       (concat task "\n\n" agent-auto-instructions))))
@@ -2542,53 +2557,55 @@ needs approval and that is not refused before that; see
                  :directory (agent-auto--task-directory)
                  :text (agent-auto--task-text))))))))
 
-(defun agent-auto--delegate-task (marker &optional approval)
+(defun agent-auto--delegate-task (marker &optional approval edit)
   "Start an unattended session on the task at MARKER; return what came of it.
 MARKER is nil for a marked line whose marker pointed nowhere; see
-`agent-auto--marked-tasks'.  APPROVAL is the user's approval of the
-task's text, or nil.  Return `started', or a string that says why no
+`agent-auto--marked-tasks'.  APPROVAL covers the task's text or the
+replacement in EDIT, as in `agent-auto--delegation-text'.  Return
+`started', or a string that says why no
 session was started: the task is no longer in its file,
 `agent-auto--delegate-refusal' refused it, or starting it signaled an
 error."
   (if (and marker (marker-buffer marker))
       (condition-case err
           (agent-auto--at-task
-           marker (lambda () (agent-auto--delegate-task-at-point approval)))
+           marker (lambda () (agent-auto--delegate-task-at-point approval edit)))
         (error (error-message-string err)))
     "a marked task is no longer in its file"))
 
-(defun agent-auto--delegate-task-at-point (&optional approval)
+(defun agent-auto--delegate-task-at-point (&optional approval edit)
   "Start an unattended session on the task at point, which the user delegated.
 Point is on the task's heading in the buffer that visits its file,
-widened.  APPROVAL is the user's approval of the task's text, or nil.
-The task gets the ready tag and its session is started as the timer
+widened.  APPROVAL covers the text, including any EDIT as in
+`agent-auto--delegation-text'.  The task gets the ready tag and its session is started as the timer
 starts one; see `agent-auto--start'.  A buffer that had no unsaved edits
 is saved, and one that had is left unsaved, since the user is at the
 task.  Return as `agent-auto--delegate-task' does; a task that is
 refused is left as it was."
   (let ((title (substring-no-properties (org-get-heading t t t t)))
         (clean (not (buffer-modified-p))))
-    (or (agent-auto--delegate-refusal title approval)
+    (or (agent-auto--delegate-refusal title approval edit)
         (let ((directory (agent-auto--task-directory)))
           (agent-auto--tag-ready)
           (if (agent-auto--session-live-p
                (agent-auto-link-recorded
                 (agent-auto--start (buffer-file-name) directory (not clean)
-                                   nil approval)))
+                                   nil approval edit)))
               'started
             (format "\"%s\": its session could not be started" title))))))
 
-(defun agent-auto--delegate-refusal (title &optional approval)
+(defun agent-auto--delegate-refusal (title &optional approval edit)
   "Return why the task at point, headed TITLE, cannot be delegated, or nil.
 The reasons, in the order they are looked for, are those of
 `agent-auto--delegate-problem'; then that its text needs approval and
 APPROVAL is not of its text and directory as they are now, as
 `agent-auto--unapproved' tells; and that it may not run unattended, as
-`agent-auto--veto' tells, asked with APPROVAL."
+`agent-auto--veto' tells, asked with APPROVAL.  Check any EDIT with
+`agent-auto--delegation-text'."
   (or (agent-auto--delegate-problem title)
       (when-let* ((problem (agent-auto--unapproved
                             (agent-auto--task-directory)
-                            (agent-auto--task-text) approval)))
+                            (agent-auto--delegation-text edit approval) approval)))
         (format "\"%s\": %s" title problem))
       (agent-auto--veto title approval)))
 

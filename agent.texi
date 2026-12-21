@@ -1492,6 +1492,8 @@ Background alerts contain a generic message and a navigation reference valid for
 
 @findex agent-mobile-task-plan
 
+For a new unattended session@comma{} choose a registered agent and edit the brief before reviewing it. Only that session receives the edited text. The Org heading and body stay intact. A change to the task or directory requires another review. If a linked session is running@comma{} @strong{Open in Agents} uses a one-use link valid for ten minutes. Only the independently paired Agents app on the same device can resolve it.
+
 @code{agent-mobile-task-plan} gives a paired task client the current questions@comma{} recommendations and drafts. A submitted choice is checked against the saved record. Before giving work to a session@comma{} the app shows the actual directory@comma{} account@comma{} instructions and reply destination. The desktop still requires its own keyboard commands.
 
 @node Reporting bugs and ideas

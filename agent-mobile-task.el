@@ -137,6 +137,44 @@
            (agent-auto--carry-out marker reply approval)))
        (if plan "submitted" "recorded")))))
 
+(defun agent-mobile-task--navigation (source)
+  "Issue a single-use link for the same device's Agents app as SOURCE.
+Only the session already attached to the current task is eligible."
+  (when (and (equal "Protean" (alist-get 'service source))
+             (emacs-mobile-access-active-p source))
+    (when-let* ((buffer (plist-get (run-hook-with-args-until-success
+                                    'agent-recorded-session-functions) :buffer))
+                ((buffer-live-p buffer))
+                (target (seq-find
+                         (lambda (record)
+                           (emacs-mobile-access--same record "Agents" (alist-get 'device source)))
+                         (emacs-mobile-access--devices)))
+                ((emacs-mobile-access-active-p target)))
+      (emacs-mobile-access--issue
+       agent-remote--references
+       (list (alist-get 'id target) buffer (agent-remote--instance buffer)) 600))))
+
+(defun agent-mobile-task--delegate (request title marker)
+  "Prepare a delegation REQUEST for TITLE at MARKER."
+  (let* ((choice (alist-get 'backend request))
+         (backend (and (stringp choice)
+                       (seq-find (lambda (key) (equal (symbol-name key) choice))
+                                 (mapcar #'car agent-backends))))
+         (agent-auto-backend backend)
+         (text (alist-get 'text request))
+         (source (agent-auto--task-text)))
+    (unless (and backend (stringp text) (not (string-blank-p text)))
+      (user-error "Choose an available agent and review the brief"))
+    (when-let* ((reason (agent-auto--delegate-problem title))) (user-error "%s" reason))
+    (agent-mobile-task--prepare
+     "Delegate this task to an unattended session"
+     (list :title title :how "a new unattended session"
+           :directory (agent-auto--task-directory) :backend backend :text text)
+     (lambda (approval)
+       (let* ((agent-auto-backend backend)
+              (result (agent-auto--delegate-task marker approval (cons source text))))
+         (unless (eq result 'started) (error "%s" result)))))))
+
 ;;;###autoload
 (defun agent-mobile-task-plan (request context)
   "Describe the current task or prepare REQUEST with trusted CONTEXT.
@@ -150,11 +188,17 @@ function.  The caller must authenticate and confirm it before use."
       ('nil
        (let* ((decision (agent-decision-read))
               (open (and decision (equal (agent-decision-state decision) "open")))
-              (record (and open (agent-mobile-task--open))))
+              (record (and open (agent-mobile-task--open)))
+              (delegate (not (agent-auto--delegate-problem title))))
          (list :questions (if record (agent-mobile-task--questions record) [])
                :comments (and record (agent-auto--comments-p record) t)
                :linked (and (agent-auto--recorded-session-p) t)
-               :delegate (and (not (agent-auto--delegate-problem title)) t))))
+               :delegate delegate
+               :brief (and delegate (agent-auto--task-text))
+               :backends (when delegate (vconcat (mapcar (lambda (b) (symbol-name (car b)))
+                                                        agent-backends)))
+               :backend (when delegate (symbol-name (agent-auto--backend))))))
+      ("navigate" (agent-mobile-task--navigation (plist-get context :enrollment)))
       ((or "answer" "comment") (agent-mobile-task--decision request context))
       ("drop"
        (let ((record (agent-mobile-task--open))
@@ -164,15 +208,7 @@ function.  The caller must authenticate and confirm it before use."
           (lambda (_)
             (agent-auto--still-open marker record subject)
             (agent-auto--at-task-saving marker #'agent-decision-drop)) "recorded")))
-      ("delegate"
-       (when-let* ((reason (agent-auto--delegate-problem title))) (user-error "%s" reason))
-       (agent-mobile-task--prepare
-        "Delegate this task to an unattended session"
-        (list :title title :how "a new unattended session"
-              :directory (agent-auto--task-directory) :text (agent-auto--task-text))
-        (lambda (approval)
-          (let ((result (agent-auto--delegate-task marker approval)))
-            (unless (eq result 'started) (error "%s" result))))))
+      ("delegate" (agent-mobile-task--delegate request title marker))
       ("start"
        (when (agent-auto--recorded-session-p) (user-error "Session already linked"))
        (let ((context (agent-auto--context-now)))
