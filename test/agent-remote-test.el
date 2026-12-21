@@ -1930,6 +1930,31 @@ Keys are (DOMAIN . KEY) pairs; the variable `settings' holds them."
             (funcall (plist-get new :run))
             (should (cadr carried))))))))
 
+(ert-deftest agent-remote-test-linked-navigation-is-device-specific ()
+  "Bind a link to a live session and a separate Agents enrollment."
+  (require 'agent-mobile-task)
+  (let* ((source '((service . "Protean") (device . "Phone") (id . "p")))
+         (other '((service . "Agents") (device . "Tablet") (id . "t")))
+         (target '((service . "Agents") (device . "Phone") (id . "a")))
+         (devices (list source other))
+         (emacs-mobile-access-devices '(("Protean" "Phone") ("Agents" "Tablet" "Phone")))
+         (agent-remote--references (make-hash-table :test #'equal))
+         (agent-recorded-session-functions (list (lambda () (list :buffer (current-buffer))))))
+    (cl-letf (((symbol-function 'emacs-mobile-access--devices) (lambda () devices))
+              ((symbol-function 'agent-remote--instance) (lambda (_) "current")))
+      (should-not (agent-mobile-task--navigation source))
+      (push target devices)
+      (let* ((ref (agent-mobile-task--navigation source))
+             (wrong (list :enrollment other :query (list (list "ref" ref)))))
+        (should-error (agent-remote--resolve wrong) :type 'user-error))
+      (let* ((ref (agent-mobile-task--navigation source))
+             (right (list :enrollment target :query (list (list "ref" ref)))))
+        (cl-letf (((symbol-function 'agent-display-name) (lambda (_) "Target")))
+          (should (string-search "Target" (nth 2 (agent-remote--resolve right))))
+          (should-error (agent-remote--resolve right) :type 'user-error)))
+      (setq devices (list target other))
+      (should-not (agent-mobile-task--navigation source)))))
+
 (provide 'agent-remote-test)
 
 ;;; agent-remote-test.el ends here
