@@ -14,6 +14,27 @@
 
 ;;;; Helpers
 
+;; Exercise the inner HTTP router on an isolated loopback socket.  The
+;; production entry point is covered separately with the real access policy.
+(defun agent-remote-test--start ()
+  "Start the remote-control server, replacing any running one.
+The server starts even when Tailscale is disconnected; the address
+requests must name is looked up when the first request arrives."
+  (agent-remote--stop)
+  (setq agent-remote--server
+        (emacs-mobile-bridge-start
+         "agent-remote" agent-remote-port
+         #'agent-remote--peer-allowed-p #'agent-remote--dispatch
+         :host agent-remote-listen-address :backlog agent-remote--backlog
+         :limit (+ agent-remote--attachment-limit (* 1024 1024))
+         :idle agent-remote--idle-timeout :headers #'agent-remote--headers))
+  (let ((authority (ignore-error user-error (agent-remote--authority))))
+    (message "agent-remote: serving %s"
+             (if authority
+                 (format "http://%s/" authority)
+               (format "on port %d; Tailscale address not yet known"
+                       (process-contact agent-remote--server :service))))))
+
 (defmacro agent-remote-test--with-server (&rest body)
   "Run BODY with the remote server listening on a free loopback port."
   (declare (indent 0))
@@ -23,7 +44,8 @@
          (agent-remote-port t)
          (agent-remote--server nil))
      (unwind-protect
-         (progn (agent-remote--start) ,@body)
+         (cl-letf (((symbol-function 'agent-remote--start) #'agent-remote-test--start))
+           (agent-remote--start) ,@body)
        (agent-remote--stop))))
 
 (defun agent-remote-test--request (raw)
@@ -1654,6 +1676,109 @@ Keys are (DOMAIN . KEY) pairs; the variable `settings' holds them."
             (should-not (memq #'agent-remote--record-notification
                               agent-notify-functions)))
         (agent-remote-mode -1)))))
+
+(ert-deftest agent-remote-test-no-address-only-access ()
+  (let ((agent-remote-origin "https://private.test:8444")
+        (agent-remote-port t) (agent-remote--server nil)
+        (agent-remote-allowed-networks '("100.65.1.1/32")))
+    (unwind-protect
+        (progn
+          (agent-remote--start)
+          (should (equal (seq-take (process-contact agent-remote--server :local) 4)
+                         [127 0 0 1]))
+          (should (= 403 (agent-remote-test--status
+                          (agent-remote-test--http "GET" "/api/sessions"))))
+          (let ((request '(:method "GET" :path "/api/sessions"
+                           :headers (("host" . "private.test:8444")
+                                     ("x-forwarded-proto" . "https")
+                                     ("x-forwarded-for" . "100.65.1.1")))))
+            (should (equal (car (agent-remote--private request)) "403 Forbidden"))
+            (should (equal (car (agent-remote--private
+                                 (plist-put (copy-sequence request) :path "/"))) "200 OK"))))
+      (agent-remote--stop))))
+
+(ert-deftest agent-remote-test-alerts-cannot-act-or-read ()
+  (cl-letf (((symbol-function 'emacs-mobile-access-active-p) (lambda (_) t))
+            ((symbol-function 'agent-remote--authority) (lambda () "test")))
+    (dolist (request '((:method "POST" :path "/api/send") (:method "GET" :path "/api/output")))
+      (should (equal "403 Forbidden"
+                     (car (agent-remote--authorized (cons :access (cons 'alerts request)))))))
+    (let ((event '(:id "absent" :title "sensitive" :name "private" :message "message text")))
+      (should-not (string-match-p "sensitive\\|private\\|message text"
+                                  (json-serialize (agent-remote--alert event nil) :null-object nil))))))
+
+(ert-deftest agent-remote-test-ordinary-prompt-and-changed-dialog ()
+  (with-temp-buffer
+    (let* ((b (current-buffer))
+           (dialog nil) (screen "One") (calls 0)
+           (req '(:method "POST" :path "/api/send" :access control :enrollment ((id . "a"))
+                  :operation "test" :body "{\"instance\":\"i\",\"id\":\"s\",\"key\":\"1\"}"))
+           (agent-session-input-state-functions
+            (list (lambda (_) (if dialog '(:dialog t) '(:box t))))))
+      (cl-letf (((symbol-function 'emacs-mobile-access-active-p) (lambda (_) t))
+                ((symbol-function 'agent-remote--authority) (lambda () "test"))
+                ((symbol-function 'agent-remote--session-buffer) (lambda (_) b))
+                ((symbol-function 'agent-remote--instance) (lambda (_) "i"))
+                ((symbol-function 'agent--detect-backend) (lambda (_) 'claude-code))
+                ((symbol-function 'agent--session-account-name) (lambda (_) "A"))
+                ((symbol-function 'agent-remote--effort) #'ignore)
+                ((symbol-function 'agent-remote--fast-mode) #'ignore)
+                ((symbol-function 'agent-remote--buffer-tail) (lambda (_) screen))
+                ((symbol-function 'agent-session-screen-state) (lambda (&rest _) (list :card screen)))
+                ((symbol-function 'agent-remote--redactor) (lambda () #'identity))
+                ((symbol-function 'agent-remote--dispatch)
+                 (lambda (_) (cl-incf calls) '("200 OK"))))
+        (should (equal "200 OK" (car (agent-remote--authorized req))))
+        (setq dialog t)
+        (should (equal "409 Conflict" (car (agent-remote--authorized req))))
+        (let* ((key (plist-put (copy-sequence req) :path "/api/key"))
+               (review (agent-remote--authorized key)))
+          (should (equal "428 Precondition Required" (car review)))
+          (setq screen "Two")
+          (should (equal "409 Conflict"
+                         (car (agent-remote--authorized
+                               (plist-put key :confirmation
+                                          (gethash "approval" (json-parse-string (nth 2 review)))))))))
+        (should (= 1 calls))))))
+
+(ert-deftest agent-remote-test-task-review-binds-the-actual-reply ()
+  (require 'agent-mobile-task)
+  (with-temp-buffer
+    (org-mode)
+    (insert "* TODO A task\n")
+    (goto-char (point-min))
+    (let* ((record '((id . "d") (state . "open") (proposer . "session")
+                     (items . [((question . "Reply?") (recommended . 0) (why . "Context")
+                                (options . [((label . "Yes")
+                                             (effect . ((kind . "send") (to . "protean:1")
+                                                        (instruction . "Reply") (text . "Hello"))))]))])))
+           (request '((action . "answer") (choices . [0])))
+           (context '(:source "protean:1" :delivery "Only to Alice in thread T as A"))
+           (draft "Current body")
+           (agent-decision-draft-functions (list (lambda (_) draft)))
+           (agent-decision-stale-functions nil)
+           (agent-auto-backend nil)
+           carried)
+      (cl-letf (((symbol-function 'agent-decision-read) (lambda () record))
+                ((symbol-function 'agent-auto--backend) (lambda () 'stub))
+                ((symbol-function 'agent-account-resolve) (lambda (&rest _) "test"))
+                ((symbol-function 'agent-auto--session-plan)
+                 (lambda (msg) (list :how "fake" :directory "/tmp/" :text msg)))
+                ((symbol-function 'agent-auto--carry-out)
+                 (lambda (_ answer approval) (setq carried (list answer approval)))))
+        (should-error (agent-mobile-task-plan '((action . "answer") (choices . [1])) context))
+        (let* ((plan (agent-mobile-task-plan request context))
+               (text (plist-get plan :text)))
+          (should (string-match-p "thread T" text))
+          (should (string-match-p "Current body" text))
+          (should-not carried)
+          (setq draft "Changed")
+          (should-error (funcall (plist-get plan :run)))
+          (should-not carried)
+          (let ((new (agent-mobile-task-plan request context)))
+            (should-not (equal (plist-get new :basis) (plist-get plan :basis)))
+            (funcall (plist-get new :run))
+            (should (cadr carried))))))))
 
 (provide 'agent-remote-test)
 

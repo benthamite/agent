@@ -43,10 +43,9 @@ rm -rf "$out"
 mkdir -p "$out/gen/net/stafforini/agentremote" "$out/res-gen/xml" \
   "$out/compiled" "$out/classes" "$out/dex"
 git -C "$bridge" show "$MOBILE_BRIDGE_REV:$view" > "$out/gen/MobileView.java"
+git -C "$bridge" show "$MOBILE_BRIDGE_REV:${view%/*}/MobileAccess.java" > "$out/gen/MobileAccess.java"
 
-# Build-time configuration: the address to pre-fill.  Cleartext is
-# permitted to every host because the address is only known at run
-# time; the app accepts plain http only to a Tailscale address.
+# Private builds can supply the exact HTTPS origin for migration.
 cat >"$out/gen/net/stafforini/agentremote/BuildConfig.java" <<EOF
 package net.stafforini.agentremote;
 
@@ -57,7 +56,7 @@ EOF
 cat >"$out/res-gen/xml/network_security_config.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-  <base-config cleartextTrafficPermitted="true" />
+  <base-config cleartextTrafficPermitted="false" />
 </network-security-config>
 EOF
 

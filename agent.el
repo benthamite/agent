@@ -6811,8 +6811,9 @@ Record that the name describes BUFFER's present conversation."
       (message "agent: a session is now named %s"
                (agent-display-name buffer)))))
 
-(defun agent-restart-with-account (buffer selection)
+(defun agent-restart-with-account (buffer selection &optional reviewed)
   "Restart session BUFFER under the account or pool SELECTION.
+If REVIEWED is given, stop before restarting if routing changed.
 Equivalent to selecting SELECTION with `agent-account-select' and then
 choosing it when `agent-restart' asks which account to use, so the
 selection also becomes the default for new sessions.  A pool is routed
@@ -6829,6 +6830,8 @@ session to its new account.  Return the new session buffer."
                               backend
                               (agent-account--route-selection
                                backend selection))))
+                (when (and reviewed (not (equal account reviewed)))
+                  (user-error "Account changed. Review the restart again"))
                 (agent-check-session-start backend account)
                 (agent-account-set backend selection)
                 (agent-account-sync-selection backend selection)

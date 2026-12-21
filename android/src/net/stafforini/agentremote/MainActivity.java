@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import net.stafforini.mobilebridge.MobileView;
+import net.stafforini.mobilebridge.MobileAccess;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -47,7 +48,8 @@ import org.json.JSONObject;
  */
 public class MainActivity extends Activity {
   private static final String KEY_URL = Notifications.KEY_URL;
-  private static final int DEFAULT_PORT = 8787;
+  private static final int DEFAULT_PORT = 8444;
+  private MobileAccess access;
 
   /** The session a tapped notification asks to open, and its name. */
   static final String EXTRA_SESSION = "session";
@@ -93,6 +95,8 @@ public class MainActivity extends Activity {
   @Override
   protected void onCreate(Bundle state) {
     super.onCreate(state);
+    access = new MobileAccess(this, "Agents");
+    getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
 
     FrameLayout root = new FrameLayout(this);
     web = new WebView(this);
@@ -116,21 +120,17 @@ public class MainActivity extends Activity {
 
     setContentView(root);
     pendingOpen = sessionIntent(getIntent());
-    Notifications.sync(this);
-
-    String saved = prefs().getString(KEY_URL, null);
-    if (saved == null) {
+    String saved = prefs().getString(KEY_URL, "");
+    if (!saved.startsWith("https://")) saved = BuildConfig.BASE_URL;
+    try {
+      setBase(parseAddress(saved));
+    } catch (IllegalArgumentException error) {
       showSetup();
       return;
     }
-    setBase(Uri.parse(saved));
-    // A restored WebView reloads its page itself; it still needs the
-    // connecting screen and timeout, or an unreachable host leaves it black.
-    if (state != null && web.restoreState(state) != null) {
-      showLoading();
-    } else {
-      load(base.toString());
-    }
+    prefs().edit().putString(KEY_URL, base.toString()).apply();
+    Notifications.sync(this);
+    load(base.toString());
   }
 
   private SharedPreferences prefs() {
@@ -255,12 +255,12 @@ public class MainActivity extends Activity {
     msg.setGravity(Gravity.CENTER);
     msg.setTextSize(18);
     msg.setText("Server address\n\nThe Tailscale address of the computer "
-        + "running agent-remote-mode, such as 100.101.102.103:8787.");
+        + "running agent-remote-mode, such as computer.example.ts.net:8444.");
     box.addView(msg);
 
     setupInput = new EditText(this);
     setupInput.setSingleLine(true);
-    setupInput.setHint("100.x.y.z:" + DEFAULT_PORT);
+    setupInput.setHint("computer.example.ts.net:" + DEFAULT_PORT);
     setupInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT
         | android.text.InputType.TYPE_TEXT_VARIATION_URI);
     setupInput.setImeOptions(EditorInfo.IME_ACTION_GO);
@@ -322,61 +322,15 @@ public class MainActivity extends Activity {
     load(uri.toString());
   }
 
-  /**
-   * Return the page address that TEXT names.  A missing scheme means
-   * http, a missing port means {@link #DEFAULT_PORT}, and any path is
-   * dropped.  Plain http is accepted only for a Tailscale address,
-   * which the tailnet encrypts.
-   *
-   * @throws IllegalArgumentException with a message for the user
-   */
+  /** Only the dedicated private HTTPS origin can serve the main frame. */
   static Uri parseAddress(String text) {
-    String t = text.trim();
-    if (t.isEmpty()) {
-      throw new IllegalArgumentException("Enter an address.");
-    }
-    if (!t.contains("://")) {
-      t = "http://" + t;
-    }
+    String t = text.trim().toLowerCase(java.util.Locale.ROOT);
+    if (!t.contains("://")) t = "https://" + t;
+    if (!t.matches("https://[a-z0-9.-]+(:[0-9]{1,5})?/?"))
+      throw new IllegalArgumentException("Enter the private HTTPS name and port.");
     Uri u = Uri.parse(t);
-    String scheme = String.valueOf(u.getScheme()).toLowerCase();
-    String host = u.getHost();
-    if (!scheme.equals("http") && !scheme.equals("https")) {
-      throw new IllegalArgumentException("Use an http:// or https:// address.");
-    }
-    if (host == null || host.isEmpty()) {
-      throw new IllegalArgumentException("That address names no host.");
-    }
-    if (scheme.equals("http") && !isTailscaleHost(host)) {
-      throw new IllegalArgumentException(
-          "Plain http is allowed only to a Tailscale address "
-          + "(100.64.0.0 to 100.127.255.255, or a .ts.net name).");
-    }
     int port = u.getPort() != -1 ? u.getPort() : DEFAULT_PORT;
-    return Uri.parse(scheme + "://" + host.toLowerCase() + ":" + port + "/");
-  }
-
-  /** Whether HOST is in Tailscale's 100.64.0.0/10 range or a .ts.net name. */
-  static boolean isTailscaleHost(String host) {
-    String h = host.toLowerCase();
-    if (h.endsWith(".ts.net")) {
-      return true;
-    }
-    String[] parts = h.split("\\.");
-    if (parts.length != 4) {
-      return false;
-    }
-    int[] octets = new int[4];
-    for (int i = 0; i < 4; i++) {
-      if (!parts[i].matches("[0-9]{1,3}")) {
-        return false;
-      }
-      octets[i] = Integer.parseInt(parts[i]);
-      if (octets[i] > 255) {
-        return false;
-      }
-    }
-    return octets[0] == 100 && (octets[1] & 0xC0) == 64;
+    return Uri.parse("https://" + u.getHost() + ":" + port + "/");
   }
 
   private View buildLoadingView() {
@@ -393,6 +347,7 @@ public class MainActivity extends Activity {
 
   /** Load URL behind the connecting screen, failing after a timeout. */
   private void load(String url) {
+    access.detach();
     pageLoaded = false;
     showLoading();
     web.loadUrl(url);
@@ -467,6 +422,7 @@ public class MainActivity extends Activity {
     super.onResume();
     Notifications.appVisible = true;
     web.onResume();
+    access.resume();
     if (failedUrl != null) {
       retry();
     }
@@ -475,6 +431,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onPause() {
     Notifications.appVisible = false;
+    access.pause();
     web.onPause();
     super.onPause();
   }
@@ -482,12 +439,13 @@ public class MainActivity extends Activity {
   @Override
   protected void onSaveInstanceState(Bundle out) {
     super.onSaveInstanceState(out);
-    web.saveState(out);
+
   }
 
   @Override
   protected void onDestroy() {
     handler.removeCallbacks(loadTimeout);
+    access.destroy();
     web.destroy();
     super.onDestroy();
   }
@@ -572,9 +530,18 @@ public class MainActivity extends Activity {
 
   private class Client extends WebViewClient {
     @Override
+    public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view,
+        WebResourceRequest req) {
+      if (req.isForMainFrame() && !req.isRedirect() && "GET".equals(req.getMethod())
+          && req.getUrl().equals(base)) return null;
+      return new android.webkit.WebResourceResponse("text/plain", "utf-8", 403, "Forbidden",
+          null, new java.io.ByteArrayInputStream(new byte[0]));
+    }
+
+    @Override
     public boolean shouldOverrideUrlLoading(WebView view,
                                             WebResourceRequest req) {
-      if (sameOrigin(req.getUrl())) {
+      if (req.getUrl().equals(base)) {
         return false;
       }
       if (req.isForMainFrame() && req.hasGesture()) {
@@ -603,6 +570,7 @@ public class MainActivity extends Activity {
     @Override
     public void onPageFinished(WebView view, String url) {
       if (failedUrl == null && url != null && sameOrigin(Uri.parse(url))) {
+        access.connect(view, base);
         pageLoaded = true;
         openPending();
       }

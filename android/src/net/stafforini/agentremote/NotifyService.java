@@ -127,29 +127,8 @@ public class NotifyService extends Service {
     }
   }
 
-  private static JSONObject fetch(Uri base, String path)
-      throws IOException, JSONException {
-    URL url = new URL(base.toString() + path);
-    HttpURLConnection c = (HttpURLConnection) url.openConnection();
-    c.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    c.setReadTimeout(READ_TIMEOUT_MS);
-    c.setUseCaches(false);
-    try {
-      int code = c.getResponseCode();
-      if (code != 200) {
-        throw new IOException("HTTP " + code);
-      }
-      try (InputStream in = c.getInputStream()) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        for (int n; (n = in.read(buf)) != -1; ) {
-          out.write(buf, 0, n);
-        }
-        return new JSONObject(out.toString(StandardCharsets.UTF_8.name()));
-      }
-    } finally {
-      c.disconnect();
-    }
+  private static JSONObject fetch(Uri base, String path) throws IOException {
+    return net.stafforini.mobilebridge.MobileAccess.alerts(base, "Agents", path);
   }
 
   private void show(JSONArray list) throws JSONException {
