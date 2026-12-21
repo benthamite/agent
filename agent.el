@@ -8037,6 +8037,7 @@ when it is not installed."
     ;; The account, then the options in the order a session meets them:
     ;; its name, its place in the list, its end, and what surrounds it.
     ("-c" agent--infix-account)
+    ("-b" agent--infix-todo-backend)
     ("-n" agent--infix-name-sessions-from-summary)
     ("-z" agent--infix-hide-snoozed-sessions)
     ("-p" agent--infix-protect-buffers)
@@ -8072,6 +8073,35 @@ The section serves a tool outside Emacs that acts on sessions, and
 such a tool sets `agent-review-file-function', so without the option
 the section's commands have nothing to work with."
   (and agent-review-file-function t))
+
+(eval-and-compile
+  (defclass agent--todo-backend-variable (transient-lisp-variable)
+    ()
+    "The backend for new task sessions, or the usual interactive choice."))
+
+(cl-defmethod transient-init-value :before ((_obj agent--todo-backend-variable))
+  "Load the task option before reading its value."
+  (require 'agent-todo))
+
+(cl-defmethod transient-infix-read ((_obj agent--todo-backend-variable))
+  "Choose a registered backend or restore the usual choice for tasks."
+  (let ((choices (cons '("Ask when needed")
+                       (mapcar (lambda (entry)
+                                 (cons (symbol-name (car entry)) (car entry)))
+                               agent-backends))))
+    (cdr (assoc (completing-read "Task backend: " choices nil t) choices))))
+
+(cl-defmethod transient-format-value ((obj agent--todo-backend-variable))
+  "Show the task backend or explain the nil value of OBJ."
+  (if (oref obj value)
+      (cl-call-next-method)
+    (propertize "Ask when needed" 'face 'transient-value)))
+
+(transient-define-infix agent--infix-todo-backend ()
+  "Choose the backend for new task sessions."
+  :class 'agent--todo-backend-variable
+  :variable 'agent-todo-backend
+  :description "task backend")
 
 (transient-define-infix agent--infix-alert-on-ready ()
   "Toggle `agent-alert-on-ready'."
