@@ -14,6 +14,52 @@
 (require 'agent-capture)
 (require 'wid-edit)
 
+(ert-deftest agent-claude-table-clipped ()
+  (let ((file (make-temp-file "agent-table"))
+        (reply "| Product | Details | Result |\n|---|---|---|\n| [Example](https://example.org/long) | Some long text spanning multiple lines | Yes |")
+        (box "  ┌─────────────────────────────────────…\n  │   Product    …\n  ├─────────────────…\n  │ Example (https://example.org/long)…\n  └─────────────────…"))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert (json-serialize
+                     (list :type "assistant"
+                           :message (list :role "assistant"
+                                          :content (vector (list :type "text" :text reply)))))
+                    "\n"))
+          (with-temp-buffer
+            (insert (propertize "# Heading\n- bold\n  code\n" 'face 'bold)
+                    box "\n❯ input")
+            (let ((raw (buffer-string)))
+              (cl-letf (((symbol-function 'agent-claude--session-transcript)
+                         (lambda (_) file)))
+                (agent-claude--table-refresh (current-buffer))
+                (should (= 1 (length agent-claude--table-overlays)))
+                (let* ((ov (car agent-claude--table-overlays))
+                       (s (overlay-get ov 'display)))
+                  (should (equal box (buffer-substring (overlay-start ov) (overlay-end ov))))
+                  (should (string-match-p "Result" s))
+                  (should (string-match-p "Yes" s))
+                  (should (equal (get-text-property (string-match "Example" s) 'agent-url s)
+                                 "https://example.org/long"))
+                  (should (cl-every (lambda (line) (<= (string-width line) 41))
+                                    (split-string s "\n"))))
+                (should (equal-including-properties raw (buffer-string)))
+                (erase-buffer)
+                (insert "  ┌──────┐\n  │ Name │\n  └──────┘")
+                (agent-claude--table-refresh (current-buffer))
+                (should-not agent-claude--table-overlays))))
+          (should-not (agent-claude--table-parse reply "Product" '("│ Wrong …")))
+          (should-not (agent-claude--table-parse
+                       (concat "~~~\n" reply "\n~~~") "Product" '("│ Example …"))))
+      (delete-file file))))
+
+(ert-deftest agent-claude-table-visible-tail ()
+  (let* ((reply "| Name | Status |\n|---|---|\n| A | One |\n| B | Two |\n| C | Three |")
+         (rows (agent-claude--table-parse reply nil '("│ B …" "│ C …"))))
+    (should (equal rows '(("Name" "Status") ("B" "Two") ("C" "Three"))))
+    (should-not (agent-claude--table-parse reply nil '("│ A …" "│ B …")))
+    (should-not (agent-claude--table-render rows 10))))
+
 ;;;; Isolation
 
 ;; Session events schedule a `claude agents' query for the session's config

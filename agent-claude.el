@@ -4243,6 +4243,186 @@ that.  The 2026-11-07 case: agent-log's scrubber returned its timer on
 every stop event, so sessions never learned that a turn had ended.")
 
 ;;;###autoload
+;;;; Workaround for Claude clipping columns after long links (#37808)
+
+(defvar-local agent-claude--table-overlays nil)
+(defvar-local agent-claude--table-timer nil)
+(defvar-local agent-claude--table-cache nil)
+
+(defun agent-claude--table-update ()
+  "Coalesce repaints while a clipped table is on screen."
+  (when (and (claude-code--buffer-p (current-buffer))
+             (not agent-claude--table-timer)
+             (or agent-claude--table-overlays
+                 (save-excursion
+                   (goto-char (point-max))
+                   (re-search-backward "^ *[┌├][─┬┼]+… *$"
+                                       (max (point-min) (- (point-max) 65536)) t))))
+    (setq agent-claude--table-timer
+          (run-at-time 0.15 nil #'agent-claude--table-refresh (current-buffer)))))
+
+(defun agent-claude--table-clear ()
+  "Remove table displays and cancel pending work in this buffer."
+  (when agent-claude--table-timer
+    (cancel-timer agent-claude--table-timer)
+    (setq agent-claude--table-timer nil))
+  (mapc #'delete-overlay agent-claude--table-overlays)
+  (setq agent-claude--table-overlays nil))
+
+(defun agent-claude--table-refresh (buffer)
+  "Display matching tables in BUFFER without editing terminal text."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (agent-claude--table-clear)
+      (save-excursion
+        (save-match-data
+          (goto-char (max (point-min) (- (point-max) 65536)))
+          (while (re-search-forward
+                  "^ *[┌├][─┬┼]+… *\n\\(?: *[│├].*… *\n\\)+ *└[─┴]+… *$" nil t)
+            (let* ((beg (match-beginning 0))
+                   (end (match-end 0))
+                   (box (match-string-no-properties 0))
+                   (width (string-width (car (split-string box "\n")))))
+              (when-let* ((rows (agent-claude--table-match box))
+                          (text (agent-claude--table-render rows width)))
+                (let ((ov (make-overlay beg end)))
+                  (overlay-put ov 'evaporate t)
+                  (overlay-put ov 'display text)
+                  (push ov agent-claude--table-overlays))))))))))
+
+(defun agent-claude--table-match (box)
+  "Find a recent assistant table matching the header and row labels of BOX."
+  (let* ((groups (split-string box "\n *├[─┼]+… *\n"))
+         (full (string-match-p "^ *┌" box))
+         (header (if full
+                     (string-trim (or (cadr (split-string (pop groups) "│")) "")
+                                  "[ \n]+" "[ …\n]+")
+                   (when (string-match "\n *│ +\\([^│…(]+\\)" (car groups))
+                     (string-trim (match-string 1 (car groups))))))
+         (file (agent-claude--session-transcript (current-buffer)))
+         (size (and file (file-attribute-size (file-attributes file))))
+         (key (list file size box)))
+    (when (and size header groups (or full (cdr groups)) (not (string-empty-p header)))
+      (unless (equal key (car agent-claude--table-cache))
+        (setq agent-claude--table-cache
+              (cons key (agent-claude--table-search file header groups size (not full)))))
+      (cdr agent-claude--table-cache))))
+
+(defun agent-claude--table-search (file header groups size &optional tail)
+  "Search FILE of SIZE bytes for a reply matching HEADER and GROUPS.
+For TAIL, search by the first visible row label instead of the header."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file nil (max 0 (- size 8388608)) size)
+    (goto-char (point-max))
+    (let ((needle (encode-coding-string header 'utf-8))
+          (case-fold-search nil))
+      (catch 'found
+        (while (search-backward needle nil t)
+          (beginning-of-line)
+          (let ((entry (agent-transcript-parse-line
+                        (decode-coding-string
+                         (buffer-substring (point) (line-end-position)) 'utf-8))))
+            (when (equal (plist-get entry :type) "assistant")
+              (dolist (part (agent-transcript-parts 'claude-code entry))
+                (when (and (eq (plist-get part :kind) 'reply)
+                           (not (plist-get part :sidechain)))
+                  (when-let* ((rows (agent-claude--table-parse
+                                     (plist-get part :text) (unless tail header) groups)))
+                    (throw 'found rows)))))))
+        nil))))
+
+(defun agent-claude--table-parse (text header groups)
+  "Match a Markdown table in TEXT against HEADER and visible row GROUPS."
+  (let ((lines (split-string text "\n")) fence)
+    (catch 'table
+      (while lines
+        (let ((line (string-trim (pop lines))))
+          (cond
+           ((string-match-p "^\\(?:\x60\x60\x60\\|~~~\\)" line)
+            (setq fence (not fence)))
+           ((and (not fence) (string-match-p "^|.*|$" line)
+                 (string-match-p "^ *|[-: |]+| *$" (or (car lines) "")))
+            (pop lines)
+            (let ((rows (list (agent-claude--table-cells line))))
+              (while (and lines (string-match-p "^ *|.*| *$" (car lines)))
+                (push (agent-claude--table-cells (string-trim (pop lines))) rows))
+              (setq rows (nreverse rows))
+              (unless header
+                (setq rows (cons (car rows) (last (cdr rows) (length groups)))))
+              (when (and (or (null header) (equal header (caar rows)))
+                         (= (length groups) (1- (length rows)))
+                         (cl-every (lambda (row) (= (length row) (length (car rows))))
+                                   rows)
+                         (cl-every (lambda (row group)
+                                     (and (not (string-empty-p (car row)))
+                                          (string-match-p
+                                           (concat "│ +" (regexp-quote (car row))
+                                                   "\\(?: +\\|│\\|…\\)") group)))
+                                   (cdr rows) groups))
+                (throw 'table rows)))))))
+      nil)))
+
+(defun agent-claude--table-cells (line)
+  "Return cells of LINE with HTTP links displayed by label."
+  (mapcar
+   (lambda (cell)
+     (replace-regexp-in-string
+      "\\[\\([^]\n]+\\)\\](\\(https?://[^ )\n]+\\))"
+      (lambda (link)
+        (let ((url (match-string 2 link)))
+          (propertize (match-string 1 link) 'face 'link 'mouse-face 'highlight
+                      'help-echo url 'agent-url url
+                      'keymap (define-keymap "<mouse-1>" #'agent-claude--table-link))))
+      (string-trim cell) t t))
+   (split-string (substring line 1 -1) "|")))
+
+(defun agent-claude--table-link (event)
+  "Follow the displayed HTTP link clicked in EVENT."
+  (interactive "e")
+  (when-let* ((hit (posn-string (event-end event)))
+              (url (get-text-property (cdr hit) 'agent-url (car hit))))
+    (browse-url url)))
+
+(defun agent-claude--table-wrap (cell width)
+  "Wrap CELL to WIDTH columns, retaining link properties."
+  (let (lines)
+    (while (> (string-width cell) width)
+      (let* ((limit (max 1 (length (truncate-string-to-width cell width))))
+             (cut (or (cl-position ?\s cell :end limit :from-end t) limit)))
+        (push (substring cell 0 cut) lines)
+        (setq cell (string-trim-left (substring cell cut)))))
+    (nreverse (cons cell lines))))
+
+(defun agent-claude--table-render (rows width)
+  "Fit ROWS into WIDTH columns by sharing space among the widest cells."
+  (let* ((n (length (car rows)))
+         (space (- width (* 3 n) 1))
+         (sizes (apply #'cl-mapcar (lambda (&rest cells)
+                                     (apply #'max 4 (mapcar #'string-width cells)))
+                       rows)))
+    (when (>= space (* n 4))
+      (let ((cap 4))
+        (while (and (< cap (apply #'max sizes))
+                    (<= (cl-loop for size in sizes sum (min size (1+ cap))) space))
+          (cl-incf cap))
+        (setq sizes (mapcar (lambda (size) (min size cap)) sizes)))
+      (let ((rule (mapconcat (lambda (size) (make-string (+ size 2) ?─)) sizes "┼"))
+            output)
+        (dolist (row rows)
+          (when output (push (concat "├" rule "┤") output))
+          (let ((columns (cl-mapcar #'agent-claude--table-wrap row sizes)))
+            (while (seq-some #'identity columns)
+              (push (concat "│ " (mapconcat
+                                  #'identity
+                                  (cl-mapcar
+                                   (lambda (column size)
+                                     (let ((s (or (car column) "")))
+                                       (concat s (make-string (- size (string-width s)) ?\s))))
+                                   columns sizes) " │ ") " │") output)
+              (setq columns (mapcar #'cdr columns)))))
+        (string-join (nreverse output) "\n")))))
+
 (define-minor-mode agent-claude-mode
   "Global minor mode wiring `claude-code' sessions into agent.
 Owns every hook, advice, and timer the Claude backend installs;
@@ -4282,7 +4462,8 @@ times is left to `agent-claude--install'."
            agent-claude--event-hook-functions)
    (mapcar (lambda (function) (list 'claude-code-start-hook function))
            agent-claude--start-hook-functions)
-   '((doom-modeline-mode-hook agent-claude--reapply-modelines)
+   '((eat-update-hook agent-claude--table-update)
+     (doom-modeline-mode-hook agent-claude--reapply-modelines)
      (agent-session-derived-status-functions agent-claude--derived-status)
      (claude-code-process-environment-functions agent-claude-account-env)
      (claude-code-process-environment-functions agent-claude--status-uuid-env)
@@ -4353,6 +4534,8 @@ to its new name."
 
 (defun agent-claude--mode-disable ()
   "Remove Claude backend hooks, advice, and timers."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer (agent-claude--table-clear)))
   (setq claude-code-notification-function
         agent-claude--saved-notification-function)
   (pcase-dolist (`(,hook ,function . ,_) agent-claude--hooks)
