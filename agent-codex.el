@@ -120,6 +120,7 @@ When nil, use `codex-sandbox-mode' or the CLI default."
 (defvar codex--app-server-edit-literal-p)
 (defvar codex--app-server-process)
 (defvar codex--app-server-current-model-id)
+(defvar codex--app-server-token-usage)
 (defvar codex--app-server-thread-id)
 (defvar codex--app-server-turn-active-p)
 (declare-function agent-svg-icon "agent" (svg-data &optional face))
@@ -893,6 +894,46 @@ interactively."
   (or codex--app-server-current-model-id
       codex-model
       (agent-codex--read-config-model (agent-codex--session-account))))
+
+(defconst agent-codex--token-prices
+  '(("gpt-6.3-astra" 8 0.40 10 40)
+    ("gpt-6.2-astra" 8 0.40 10 40)
+    ("gpt-6.2-sol" 2 0.10 2.5 10)
+    ("gpt-6.1-terra" 1 0.05 1.25 5)
+    ("gpt-6.1-sol" 2 0.10 2.5 10)
+    ("gpt-6-astra" 10 1 12.5 50)
+    ("gpt-6-sol" 2 0.20 2.5 10)
+    ("gpt-6-luna" 0.10 0.01 0.125 0.50)
+    ("gpt-5.6-luna" 0.20 0.02 nil 1.20))
+  "Standard short-context USD per million tokens by model.
+Columns are input, cached input, 30-minute cache writes and output.
+See https://developers.openai.com/api/docs/models/ (2026-12-21).")
+
+(defvar-local agent-codex--token-totals nil
+  "Cumulative usage breakdown from the latest Codex thread update.")
+
+(defun agent-codex--record-usage (params)
+  "Keep the token breakdown in PARAMS before Codex discards it."
+  (setq agent-codex--token-totals (alist-get 'total (alist-get 'tokenUsage params))))
+
+(defun agent-codex-status-cost ()
+  "Estimate the current thread's cost in USD at the current model's rates.
+Codex clears its token count when starting a new thread in the buffer."
+  (when-let* ((usage agent-codex--token-totals)
+              (count (bound-and-true-p codex--app-server-token-usage))
+              ((equal count (alist-get 'totalTokens usage)))
+              (rates (cdr (assoc (agent-codex-status-model)
+                                 agent-codex--token-prices)))
+              (input (alist-get 'inputTokens usage))
+              (cached (alist-get 'cachedInputTokens usage))
+              (writes (alist-get 'cacheWriteInputTokens usage 0))
+              (output (alist-get 'outputTokens usage))
+              ((or (zerop writes) (nth 2 rates))))
+    (/ (+ (* (- input cached writes) (nth 0 rates))
+          (* cached (nth 1 rates))
+          (* writes (or (nth 2 rates) 0))
+          (* output (nth 3 rates)))
+       1000000.0)))
 
 (defun agent-codex--step-effort (buffer delta)
   "Move Codex session BUFFER's reasoning effort DELTA levels, as `:step-effort'.
@@ -1852,7 +1893,8 @@ Each is a list as in `agent-codex--hooks'.  Turning the mode off
 removes them only while that mode is off too.")
 
 (defconst agent-codex--advice
-  '((codex--app-server-answer-server-request :before agent-codex--before-server-request)
+  '((codex--app-server-token-usage-updated :before agent-codex--record-usage)
+    (codex--app-server-answer-server-request :before agent-codex--before-server-request)
     (codex--app-server-setup-thread-input :after agent-codex--deliver-pending-draft)
     (codex--do-send-command :around agent-codex--intercept-exit)
     (codex--dispatch-hook-message

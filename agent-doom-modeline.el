@@ -44,6 +44,7 @@
 (declare-function agent-claude-status-model "agent-claude")
 (declare-function agent-claude-status-effort "agent-claude")
 (declare-function agent-claude-status-cost "agent-claude")
+(declare-function agent-codex-status-cost "agent-codex")
 (declare-function agent-codex-status-model "agent-codex")
 (declare-function agent-codex-status-effort "agent-codex")
 (declare-function doom-modeline-spc "doom-modeline-core")
@@ -72,7 +73,9 @@ Return nil when the current buffer is not a session."
                                    "Reasoning effort")
        (agent-doom-modeline--field
         (agent-doom-modeline--cost backend)
-        "Session cost in USD at list prices, as Claude Code reports it")
+        (if (eq backend 'codex)
+            "Estimated USD at the current model's standard short-context rates"
+          "Session cost in USD at list prices, as Claude Code reports it"))
        (agent-doom-modeline--field (and session (agent-session-account session))
                                    "Account" 'doom-modeline-buffer-path)
        (agent-doom-modeline--field
@@ -104,12 +107,12 @@ BACKEND is the name of the session's backend."
 
 (defun agent-doom-modeline--cost (backend)
   "Return the cost so far of the current buffer's session, or nil.
-BACKEND is the name of the session's backend.  Only Claude Code reports a
-cost; the text is a dollar amount such as \"$12.40\"."
-  (when-let* (((eq backend 'claude-code))
-              (cost (agent-claude-status-cost))
+BACKEND determines whether the amount is reported or estimated."
+  (when-let* ((cost (pcase backend
+                      ('claude-code (agent-claude-status-cost))
+                      ('codex (agent-codex-status-cost))))
               ((numberp cost)))
-    (format "$%.2f" cost)))
+    (format (if (eq backend 'codex) "~$%.2f" "$%.2f") cost)))
 
 (defun agent-doom-modeline--field (text help &optional face)
   "Return TEXT as a modeline field preceded by a separator, or nil.

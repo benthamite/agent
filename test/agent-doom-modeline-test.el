@@ -8,6 +8,7 @@
                            (file-name-directory (or load-file-name buffer-file-name))))
 (require 'cl-lib)
 (require 'agent)
+(require 'agent-codex)
 
 (defmacro agent-doom-modeline-test--with-session (backend &rest body)
   "Run BODY in a buffer that counts as a session of BACKEND named \"proj\"."
@@ -41,6 +42,25 @@
       (should (equal (substring-no-properties
                       (agent-doom-modeline-session-status))
                      " proj | gpt | high | 50%% done ")))))
+
+(ert-deftest agent-doom-modeline-test-session-status-shows-codex-cost ()
+  "Use cumulative counts once, including cached input and reasoning."
+  (skip-unless (require 'doom-modeline nil t))
+  (agent-doom-modeline-test--with-session 'codex
+    (setq-local codex--app-server-current-model-id "gpt-6.3-astra")
+    (setq-local codex--app-server-token-usage 1100000)
+    (let ((update '((tokenUsage
+                     (total (inputTokens . 1000000) (cachedInputTokens . 500000)
+                            (cacheWriteInputTokens . 100000)
+                            (outputTokens . 100000) (reasoningOutputTokens . 50000)
+                            (totalTokens . 1100000))))))
+      (dotimes (_ 2) (agent-codex--record-usage update)))
+    (cl-letf (((symbol-function 'agent-codex-status-effort) (lambda () "high")))
+      (should (equal (substring-no-properties
+                      (agent-doom-modeline-session-status))
+                     " proj | gpt-6.3-astra | high | ~$8.40 | 50%% done ")))
+    (setq-local codex--app-server-token-usage nil)
+    (should-not (agent-codex-status-cost))))
 
 (ert-deftest agent-doom-modeline-test-session-status-shows-claude-cost ()
   "A Claude session shows its cost after the effort, and no cost when unknown."
