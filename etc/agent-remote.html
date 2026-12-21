@@ -1713,8 +1713,27 @@ function findCloser(text, from, token, ch) {
   return -1;
 }
 
-// Renders "[label](url)" at START and returns where it ends, or -1.  With
-// a URL other than http(s), all of it stays as text.
+// Resolve only relative file paths. Never let a transcript change the
+// authority or walk out of the session directory, even via URL escapes.
+function repositoryUrl(raw) {
+  const base = past?.fileBase;
+  if (!base || !base.startsWith("https://github.com/")) return null;
+  const path = raw.split(/[?#]/, 1)[0];
+  if (!path || /^[/~]|[:\\\x00-\x1f]/.test(path)) return null;
+  try {
+    for (const part of path.split("/")) {
+      const decoded = decodeURIComponent(part);
+      if (decoded === ".." || /[/\\%\x00-\x1f]/.test(decoded)) return null;
+    }
+    const url = new URL(raw, base);
+    return url.href.startsWith(base) && url.pathname !== new URL(base).pathname
+      ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// Renders "[label](url)" at START and returns where it ends, or -1.
 function renderLink(text, start, parent, depth, unclosed, flush) {
   let level = 0;
   let i = start;
@@ -1739,7 +1758,7 @@ function renderLink(text, start, parent, depth, unclosed, flush) {
   }
   if (end >= text.length) return -1;
   const raw = text.slice(i + 2, end);
-  const url = safeUrl(raw);
+  const url = safeUrl(raw) || repositoryUrl(raw);
   if (!url) return -1;
   const label = text.slice(start + 1, i);
   flush();
@@ -1809,6 +1828,7 @@ async function fetchOlder(id, state) {
       }
       state.fresh = false;
       state.lost = null;
+      if (state.before === null) state.fileBase = data.fileBase;
       state.before = data.before;
       if (state.after === null) state.after = data.after;
       state.session = data.session;

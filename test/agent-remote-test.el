@@ -582,6 +582,33 @@ BODY can refer to the transcript as `file'."
   (concat "/api/history?id=" (url-hexify-string (buffer-name buffer))
           (or query "")))
 
+(ert-deftest agent-remote-test-github-base ()
+  "Build HTTPS links from known origins without forwarding credentials."
+  (dolist (remote '("git@github.com:org/repo.git" "https://github.com/org/repo"
+                    "ssh://git@github.com/org/repo.git"))
+    (should (equal (agent-remote--github-base remote "topic/a" "some dir/")
+                   "https://github.com/org/repo/blob/topic/a/some%20dir/")))
+  (should (equal (agent-remote--github-base "git@github.com:o/r" "main" "")
+                 "https://github.com/o/r/blob/main/"))
+  (dolist (remote '("https://user@github.com/org/repo" "git@other.com:o/r"
+                    "https://github.com.example.org/org/repo"))
+    (should-not (agent-remote--github-base remote "main" ""))))
+
+(ert-deftest agent-remote-test-history-file-base ()
+  "Resolve file links once from the session directory on opening history."
+  (agent-remote-test--with-history buffer
+    (cl-letf (((symbol-function 'agent-session)
+               (lambda (buf)
+                 (should (eq buf buffer))
+                 (agent-session-create :directory "/example/")))
+              ((symbol-function 'agent-remote--file-base)
+               (lambda (dir) (should (equal dir "/example/")) "base/")))
+      (dolist (query '(nil "&before=50"))
+        (let ((data (agent-remote-test--json
+                     (agent-remote-test--http
+                      "GET" (agent-remote-test--history-path buffer query)))))
+          (should (equal (alist-get 'fileBase data) (unless query "base/"))))))))
+
 (ert-deftest agent-remote-test-history-returns-conversation ()
   "The history endpoint returns the messages and how much there is."
   (agent-remote-test--with-history buffer

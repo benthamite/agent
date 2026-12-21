@@ -895,8 +895,46 @@ be found."
     (cond ((plist-get history :lost)
            (list :available :false :pending :false
                  :lost (plist-get history :lost)))
-          (history (agent-remote--history-response history))
+          (history
+           (append (agent-remote--history-response history)
+                   (unless (or before after)
+                     (when-let* ((session (agent-session buffer))
+                                 (base (agent-remote--file-base
+                                        (agent-session-directory session))))
+                       (list :fileBase base)))))
           (t (list :available :false :pending (if reader t :false))))))
+
+(defun agent-remote--file-base (directory)
+  "Return the GitHub file URL prefix for DIRECTORY, or nil.
+Resolve the checkout only when opening a transcript, never on each poll.
+A missing Git executable, checkout or origin leaves relative links as text."
+  (when (and directory (not (file-remote-p directory)))
+    (let ((default-directory (file-name-as-directory
+                              (expand-file-name directory))))
+      (condition-case nil
+          (pcase (process-lines "git" "rev-parse" "--show-prefix"
+                                "--abbrev-ref" "HEAD")
+            (`(,prefix ,branch)
+             (unless (equal branch "HEAD")
+               (when-let* ((origin (car (process-lines "git" "remote"
+                                                       "get-url" "origin"))))
+                 (agent-remote--github-base origin branch prefix)))))
+        (error nil)))))
+
+(defun agent-remote--github-base (origin branch prefix)
+  "Build a GitHub file URL for ORIGIN, BRANCH and directory PREFIX.
+Accept only known GitHub remote forms and never forward user information."
+  (when (string-match
+         (concat "\\`\\(?:https://github\\.com/\\|git@github\\.com:"
+                 "\\|ssh://git@github\\.com/\\)"
+                 "\\([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+?\\)\\(?:\\.git\\)?/?\\'")
+         origin)
+    (let ((repo (match-string 1 origin)))
+      (unless (member (file-name-nondirectory repo) '("." ".."))
+        (concat "https://github.com/" repo "/blob/"
+                (mapconcat #'url-hexify-string
+                           (split-string (concat branch "/" prefix) "/")
+                           "/"))))))
 
 (defun agent-remote--offset-param (request name)
   "Return query parameter NAME of REQUEST as a byte offset, or nil if absent.

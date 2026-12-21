@@ -126,6 +126,31 @@ class RemoteMarkdownTest(unittest.TestCase):
         self.assertIn('rel="noopener noreferrer"', html)
         self.assertIn('href="https://w.org/a_(b)"', self.render("(see https://w.org/a_(b))"))
 
+    def test_repository_links(self):
+        page = self.open_page()
+        self.addCleanup(page.context.close)
+        base = "https://github.com/org/repo/blob/main/projects/research-corpus/"
+        path = "notes/2026-12-21--macrostrategy-publisher-checks.md"
+        label = "publisher checks and receipts"
+        message = f"The [{label}]({path}) are committed and pushed."
+        self.assertNotIn("<a ", self.render(message, page))
+        page.route("**/api/history?*", lambda route: route.fulfill(json={
+            "available": True, "fileBase": base, "before": 0, "after": 100,
+            "size": 100, "messages": [{"role": "assistant", "text": message}]}))
+        page.evaluate("""async () => {
+          current = "example";
+          resetSessionView();
+          await loadOlder();
+        }""")
+        link = page.locator("#messages a")
+        self.assertEqual(link.count(), 1)
+        self.assertEqual(link.inner_text(), label)
+        self.assertEqual(link.get_attribute("href"), base + path)
+        self.assertIn(base + "a%20b.md#L2", self.render("[x](./a%20b.md#L2)", page))
+        for target in ["../x", "%2e%2e/x", "%252e%252e/x", "a%2fb", "/x",
+                       "//other.org/x", "file:///x", "javascript:alert(1)", "data:x"]:
+            self.assertNotIn("<a ", self.render(f"[x]({target})", page))
+
     def test_only_http_links(self):
         for bad in ["[x](javascript:alert(1))", "[x](JaVaScRiPt:alert(1))",
                     "[x](data:text/html,<script>alert(1)</script>)",
