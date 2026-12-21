@@ -907,7 +907,7 @@ model's, and the change applies to upcoming turns."
         (codex-app-server-reasoning-down)))))
 
 (declare-function codex--app-server-apply-model "codex-app-server")
-(declare-function codex--app-server-toggle-fast-mode "codex-app-server")
+(declare-function codex--app-server-apply-fast-mode "codex-app-server" (tier enabled))
 
 (cl-defmethod agent-backend-session-settings ((_backend (eql 'codex)) buffer)
   "Return what Codex session BUFFER's settings can be changed to.
@@ -921,8 +921,9 @@ terminal session is not reported to Emacs."
                                 (agent-codex--models))
                 :model model
                 :efforts (ignore-error user-error (agent-codex--efforts model))
-                :fast-note "Fast mode also becomes the default for new \
-sessions."))
+                :fast-note (if (agent-codex-fast-status)
+                               "Fast mode changes only this session."
+                             "Speed unknown. On or Off sets only this session.")))
       (list :locked "A Codex session in a terminal can be changed only there"))))
 
 (cl-defmethod agent-backend-change-setting ((_backend (eql 'codex))
@@ -945,8 +946,7 @@ gets its own lowest one."
            (unless (zerop delta)
              (agent-codex--step-effort buffer delta))))
         ('fast
-         (unless (eq (and value t) (agent-codex-fast-p))
-           (codex--app-server-toggle-fast-mode)))))))
+         (codex--app-server-apply-fast-mode (and value "fast") value))))))
 
 (declare-function codex--app-server-send-request "codex-app-server")
 (defvar codex--app-server-current-reasoning-effort)
@@ -975,15 +975,15 @@ still belongs to the chain.  Leave the account configuration alone."
              (funcall done (and failure (format "Codex settings: %S" failure)))))))
       t)))
 
+(defun agent-codex-fast-status ()
+  "Return t for fast speed, `:false' for standard, or nil if unknown."
+  (pcase (bound-and-true-p codex--app-server-service-tier)
+    ("fast" t)
+    ("default" :false)))
+
 (defun agent-codex-fast-p ()
-  "Return t when the current Codex session is in fast mode, else nil.
-Its service tier is the one chosen in the session, where Emacs knows it,
-or else the one its account's configuration sets."
-  (equal (or (bound-and-true-p codex--app-server-service-tier)
-             (agent-codex--toml-get
-              (agent-codex--config-file (agent-codex--session-account))
-              "service_tier"))
-         "fast"))
+  "Return non-nil only when this session confirms fast mode."
+  (eq (agent-codex-fast-status) t))
 
 (defun agent-codex-status-effort ()
   "Return the reasoning effort for the current Codex session."

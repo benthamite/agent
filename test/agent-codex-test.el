@@ -2600,21 +2600,20 @@ session that never restarts would otherwise keep every one of them."
       (should-not (widget-apply type :match value)))))
 
 (ert-deftest agent-codex-test-change-setting ()
-  "A model keeps the effort if it has it, and fast mode is only toggled."
+  "A model keeps the effort if it has it, and speed is set explicitly per thread."
   (with-temp-buffer
     (setq major-mode 'codex-app-server-mode)
-    (let ((fast nil) calls)
+    (let (calls)
       (cl-letf (((symbol-function 'agent-codex--efforts)
                  (lambda (model)
                    (if (equal model "small") '("low" "medium")
                      '("low" "medium" "high"))))
                 ((symbol-function 'agent-codex-status-model) (lambda () "big"))
                 ((symbol-function 'agent-codex-status-effort) (lambda () "high"))
-                ((symbol-function 'agent-codex-fast-p) (lambda () fast))
                 ((symbol-function 'agent-codex--step-effort)
                  (lambda (_ delta) (push delta calls)))
-                ((symbol-function 'codex--app-server-toggle-fast-mode)
-                 (lambda () (push 'toggle calls)))
+                ((symbol-function 'codex--app-server-apply-fast-mode)
+                 (lambda (tier enabled) (push (list tier enabled) calls)))
                 ((symbol-function 'codex--app-server-apply-model)
                  (lambda (model effort)
                    (push (cons (alist-get 'model model) effort) calls))))
@@ -2623,7 +2622,7 @@ session that never restarts would otherwise keep every one of them."
                          (effort . "high") (fast) (fast . t)))
           (agent-backend-change-setting 'codex (current-buffer) setting value))
         (should (equal (reverse calls)
-                       '(("small" . "low") ("big" . "high") -2 toggle)))))))
+                       '(("small" . "low") ("big" . "high") -2 (nil nil) ("fast" t))))))))
 
 (ert-deftest agent-codex-test-terminal-settings-are-locked ()
   "A Codex session in a terminal says why it cannot be changed."

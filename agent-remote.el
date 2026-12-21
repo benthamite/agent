@@ -748,7 +748,7 @@ in whole seconds since the epoch."
 
 (declare-function agent-claude--current-effort "agent-claude")
 (declare-function agent-codex-status-effort "agent-codex")
-(declare-function agent-codex-fast-p "agent-codex")
+(declare-function agent-codex-fast-status "agent-codex")
 (declare-function agent-claude-status-model "agent-claude")
 (declare-function agent-codex-status-model "agent-codex")
 
@@ -766,7 +766,7 @@ Return nil when that is not known yet."
   (with-current-buffer buffer
     (pcase (agent--detect-backend buffer)
       ('claude-code (plist-get agent-claude--status-data :fast_mode))
-      ('codex (if (agent-codex-fast-p) t :false)))))
+      ('codex (agent-codex-fast-status)))))
 
 (defun agent-remote--model (buffer)
   "Return the name of the model session BUFFER runs, or nil if not known."

@@ -507,13 +507,15 @@ Each line of FILE has the role and the time of one message."
         (setq-local agent-claude--status-data '(:fast_mode :false))
         (should (eq (agent-remote--fast-mode (current-buffer)) :false))
         (setq backend 'codex)
-        (should (eq (agent-remote--fast-mode (current-buffer)) :false))
+        (should-not (agent-remote--fast-mode (current-buffer)))
         (setq configured "fast")
-        (should (eq (agent-remote--fast-mode (current-buffer)) t))
-        (setq configured nil)
+        (should-not (agent-remote--fast-mode (current-buffer)))
+        (setq-local codex--app-server-service-tier "default")
         (should (eq (agent-remote--fast-mode (current-buffer)) :false))
         (setq-local codex--app-server-service-tier "fast")
-        (should (eq (agent-remote--fast-mode (current-buffer)) t))))))
+        (should (eq (agent-remote--fast-mode (current-buffer)) t))
+        (with-temp-buffer
+          (should-not (agent-remote--fast-mode (current-buffer))))))))
 
 (ert-deftest agent-remote-test-output-drops-trailing-blank-lines ()
   "The output endpoint returns the buffer tail without screen padding."
