@@ -74,6 +74,8 @@ public class MainActivity extends Activity {
   /** A session to open once the page has loaded, or null. */
   private Intent pendingOpen;
   private boolean pageLoaded;
+  private long navigation;
+  private boolean checkingPage;
 
   /** Awaits the files the system picker returns, while it is open. */
   private ValueCallback<Uri[]> filesCallback;
@@ -291,6 +293,7 @@ public class MainActivity extends Activity {
   }
 
   private void showSetup() {
+    invalidatePage();
     handler.removeCallbacks(loadTimeout);
     failedUrl = null;
     web.stopLoading();
@@ -347,14 +350,20 @@ public class MainActivity extends Activity {
 
   /** Load URL behind the connecting screen, failing after a timeout. */
   private void load(String url) {
-    access.detach();
-    pageLoaded = false;
     showLoading();
     web.loadUrl(url);
   }
 
-  /** Show the connecting screen until a page commits or the timeout fires. */
+  private void invalidatePage() {
+    navigation++;
+    pageLoaded = false;
+    checkingPage = false;
+    access.detach();
+  }
+
+  /** Keep the deadline until the current document is functional and drawable. */
   private void showLoading() {
+    invalidatePage();
     failedUrl = null;
     errorView.setVisibility(View.GONE);
     web.setVisibility(View.INVISIBLE);
@@ -371,6 +380,7 @@ public class MainActivity extends Activity {
   }
 
   private void showError(String url) {
+    invalidatePage();
     handler.removeCallbacks(loadTimeout);
     failedUrl = url;
     loadingView.setVisibility(View.GONE);
@@ -379,9 +389,7 @@ public class MainActivity extends Activity {
   }
 
   private void onLoadTimeout() {
-    String url = web.getUrl();
-    showError(url != null && sameOrigin(Uri.parse(url))
-        ? url : base.toString());
+    showError(base.toString());
     web.stopLoading();
   }
 
@@ -445,6 +453,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onDestroy() {
     handler.removeCallbacks(loadTimeout);
+    navigation++;
     access.destroy();
     web.destroy();
     super.onDestroy();
@@ -551,29 +560,53 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    public void onReceivedError(WebView view, WebResourceRequest req,
-                                WebResourceError err) {
-      if (req.isForMainFrame()) {
-        showError(req.getUrl().toString());
+    public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+      // Includes the reload after pairing and an update initiated by the page.
+      if (base.toString().equals(url) && failedUrl == null && !setupView.isShown()) {
+        showLoading();
       }
     }
 
     @Override
-    public void onPageCommitVisible(WebView view, String url) {
-      // Called for the page that replaced an error or connecting
-      // screen; a timed-out load was stopped and never commits.
-      if (failedUrl == null) {
-        showPage();
-      }
+    public void onReceivedError(WebView view, WebResourceRequest req,
+                                WebResourceError err) {
+      if (req.isForMainFrame() && req.getUrl().equals(base)) showError(base.toString());
+    }
+
+    @Override
+    public void onReceivedHttpError(WebView view, WebResourceRequest req,
+                                    android.webkit.WebResourceResponse response) {
+      if (req.isForMainFrame() && req.getUrl().equals(base)) showError(base.toString());
     }
 
     @Override
     public void onPageFinished(WebView view, String url) {
-      if (failedUrl == null && url != null && sameOrigin(Uri.parse(url))) {
-        access.connect(view, base);
-        pageLoaded = true;
-        openPending();
-      }
+      if (failedUrl != null || pageLoaded || checkingPage || setupView.isShown()
+          || !base.toString().equals(url) || !url.equals(view.getUrl())) return;
+      // A commit also fires for a blank document. Only attach the private
+      // channel to a complete Agents page, once per top-level navigation.
+      checkingPage = true;
+      long stamp = navigation;
+      view.evaluateJavascript("document.readyState==='complete' && typeof refreshList==='function'"
+          + " && typeof mobile!=='undefined' && typeof mobile.request==='function'"
+          + " && !!document.querySelector('#list-view.active #list')"
+          + " && document.getElementById('list-new')?.offsetHeight>0", ready -> {
+        if (stamp != navigation) return;
+        if (!"true".equals(ready)) {
+          showError(base.toString());
+          return;
+        }
+        view.postVisualStateCallback(stamp, new WebView.VisualStateCallback() {
+          @Override public void onComplete(long requestId) {
+            if (navigation != requestId || !url.equals(view.getUrl())) return;
+            showPage();
+            pageLoaded = true;
+            checkingPage = false;
+            access.connect(view, base);
+            openPending();
+          }
+        });
+      });
     }
 
     @Override
