@@ -35,15 +35,8 @@
 ;; Because it drives the session buffers themselves, it reaches Claude and Codex
 ;; sessions under every account alike.
 ;;
-;; The server closes every connection that does not come from
-;; `agent-remote-allowed-networks', by default the range Tailscale
-;; assigns to tailnet devices, so only devices on the tailnet can use
-;; it.  Two checks keep web pages open in a browser on this machine
-;; from driving it: every request must name the server's own
-;; address in its Host header, which defeats DNS rebinding, and every
-;; request that changes anything must carry the `X-Agent-Remote'
-;; header, which a cross-origin page cannot send without a preflight
-;; the server never approves.
+;; Only the private HTTPS proxy reaches the loopback listener.  Verify
+;; each installation and separate notifications from interactive work.
 
 ;;; Code:
 
@@ -51,6 +44,7 @@
 (require 'agent-report)
 (require 'iso8601)
 (require 'emacs-mobile-bridge)
+(require 'emacs-mobile-access)
 (require 'url-util)
 
 ;;;; Forward declarations
@@ -68,6 +62,11 @@
   "Control AI sessions from a phone over Tailscale."
   :group 'agent)
 
+(defcustom agent-remote-origin nil
+  "Dedicated private HTTPS origin for the Android app, without a slash."
+  :type '(choice (const nil) string)
+  :group 'agent-remote)
+
 (defcustom agent-remote-host nil
   "Address the phone uses to reach the remote-control server.
 When nil, use this machine's Tailscale IPv4 address as reported by
@@ -77,10 +76,7 @@ their Host header."
   :group 'agent-remote)
 
 (defcustom agent-remote-listen-address "0.0.0.0"
-  "Local address the remote-control server binds to.
-The default binds every IPv4 interface because the macOS Tailscale app
-does not deliver connections to a socket bound to the Tailscale address
-alone.  `agent-remote-allowed-networks' restricts who may connect."
+  "Legacy setting.  The private proxy listener always binds to loopback."
   :type 'string
   :group 'agent-remote)
 
@@ -227,7 +223,7 @@ when its request's wait runs out, or when the server stops.")
 ;;;###autoload
 (define-minor-mode agent-remote-mode
   "Serve the phone control page for AI sessions over Tailscale.
-When enabled, listen on `agent-remote-host' and `agent-remote-port'."
+Use `agent-remote-origin' through a private proxy to `agent-remote-port'."
   :global t
   :group 'agent-remote
   (if agent-remote-mode
@@ -291,23 +287,223 @@ reads it at launch, so it takes effect once Emacs is restarted."
     (message "App Nap is off for %s once Emacs is restarted" bundle)))
 
 (defun agent-remote--start ()
-  "Start the remote-control server, replacing any running one.
-The server starts even when Tailscale is disconnected; the address
-requests must name is looked up when the first request arrives."
+  "Start the private proxy target and retire any previous listener."
   (agent-remote--stop)
+  (require 'emacs-mobile-access)
+  (unless (and (stringp agent-remote-origin)
+               (string-match-p "\\`https://[a-z0-9.-]+\\(?::[0-9]+\\)?\\'" agent-remote-origin))
+    (user-error "Configure a private HTTPS origin for Agents"))
   (setq agent-remote--server
         (emacs-mobile-bridge-start
          "agent-remote" agent-remote-port
-         #'agent-remote--peer-allowed-p #'agent-remote--dispatch
-         :host agent-remote-listen-address :backlog agent-remote--backlog
-         :limit (+ agent-remote--attachment-limit (* 1024 1024))
-         :idle agent-remote--idle-timeout :headers #'agent-remote--headers))
-  (let ((authority (ignore-error user-error (agent-remote--authority))))
-    (message "agent-remote: serving %s"
-             (if authority
-                 (format "http://%s/" authority)
-               (format "on port %d; Tailscale address not yet known"
-                       (process-contact agent-remote--server :service))))))
+         (lambda (peer) (equal (seq-take peer 4) [127 0 0 1]))
+         #'agent-remote--private :host "127.0.0.1" :backlog agent-remote--backlog
+         :limit (* 32 1024 1024) :idle agent-remote--idle-timeout
+         :headers #'agent-remote--headers))
+  (process-put agent-remote--server :authority (substring agent-remote-origin 8)))
+
+(defvar agent-remote--references (make-hash-table :test #'equal))
+(defvar-local agent-remote--instance nil)
+
+(defun agent-remote--instance (buffer)
+  "Return a handle bound to BUFFER and its current session."
+  (with-current-buffer buffer
+    (let ((identity (list (agent--session-identity buffer)
+                          (get-buffer-process buffer)
+                          (agent--session-account-name buffer)
+                          default-directory)))
+      (unless (and agent-remote--instance
+                   (equal identity (cdr agent-remote--instance)))
+        (setq agent-remote--instance
+              (cons (emacs-mobile-access--random) identity)))
+      (car agent-remote--instance))))
+
+(defun agent-remote--private (request)
+  "Admit REQUEST from the private proxy, then verify the app."
+  (let* ((headers (plist-get request :headers))
+         (peer (cdr (assoc "x-forwarded-for" headers))))
+    (if (and (equal (cdr (assoc "x-forwarded-proto" headers)) "https")
+             (stringp peer)
+             (or (member (concat peer "/128") agent-remote-allowed-networks)
+                 (and (string-match-p "\\`[0-9]+\\(?:\\.[0-9]+\\)\\{3\\}\\'" peer)
+                      (agent-remote--peer-allowed-p
+                       (vconcat (mapcar #'string-to-number (split-string peer "\\.")) [0])))))
+        (emacs-mobile-access-dispatch
+         "Agents" agent-remote-origin request
+         (lambda () (emacs-mobile-access-page (agent-remote--page)))
+         #'agent-remote--authorized)
+      (emacs-mobile-access--denied))))
+
+(defun agent-remote--alert (event record)
+  "Build a generic alert for EVENT with a short-lived link for RECORD."
+  (let ((buffer (and (plist-get event :id) (get-buffer (plist-get event :id)))))
+    (list :seq (plist-get event :seq) :time (plist-get event :time)
+          :title "Agents" :message "A session needs attention"
+          :id (and buffer
+                   (emacs-mobile-access--issue
+                    agent-remote--references
+                    (list (alist-get 'id record) buffer (agent-remote--instance buffer))
+                    600)))))
+
+(defun agent-remote--alerts (request)
+  "Deliver only generic alerts to the background service for REQUEST."
+  (let* ((record (plist-get request :enrollment))
+         (response (agent-remote--notifications-response request))
+         (clean (lambda (reply)
+                  (let ((data (json-parse-string (nth 2 reply) :object-type 'plist)))
+                    (agent-remote--json
+                     (list :epoch (plist-get data :epoch) :last (plist-get data :last)
+                           :notifications
+                           (vconcat (mapcar (lambda (event) (agent-remote--alert event record))
+                                            (plist-get data :notifications)))))))))
+    (if (eq (car response) :defer)
+        (list :defer (lambda (done)
+                       (funcall (cadr response)
+                                (lambda (r) (funcall done (funcall clean r))))))
+      (funcall clean response))))
+
+(defun agent-remote--resolve (request)
+  "Resolve an unexpired navigation reference for REQUEST."
+  (pcase-let ((`(,owner ,buffer ,instance)
+               (emacs-mobile-access--take agent-remote--references
+                                          (agent-remote--query-param request "ref"))))
+    (unless (and (equal owner (alist-get 'id (plist-get request :enrollment)))
+                 (buffer-live-p buffer) (equal instance (agent-remote--instance buffer)))
+      (user-error "Alert expired. Select the session from the list"))
+    (agent-remote--json (list :id (buffer-name buffer) :name (agent-display-name buffer)))))
+
+(defun agent-remote--clean (value)
+  "Redact all string fields in the live display VALUE."
+  (let ((redactor (or (agent-remote--redactor)
+                      (user-error "Enable agent-log redaction to view the session"))))
+    (cl-labels ((clean (x)
+                  (cond ((stringp x) (funcall redactor x))
+                        ((vectorp x) (vconcat (mapcar #'clean x)))
+                        ((consp x) (mapcar #'clean x))
+                        (t x))))
+      (clean value))))
+
+(defun agent-remote--input (buffer)
+  "Return a known input target in BUFFER or stop for desktop review."
+  (let ((backend (agent--detect-backend buffer)))
+    (unless (or (eq backend 'claude-code)
+                (and (eq backend 'codex) (boundp 'codex-terminal-backend)
+                     (eq 'app-server (buffer-local-value 'codex-terminal-backend buffer))
+                     (not (agent-session-terminal-p buffer))))
+      (user-error "This backend cannot verify permission dialogs. Use Emacs"))
+    (let ((input (run-hook-with-args-until-success
+                  'agent-session-input-state-functions buffer)))
+      (unless (or (plist-get input :box) (plist-get input :dialog))
+        (user-error "Cannot verify the current prompt. Refresh"))
+      input)))
+
+(defun agent-remote--review (request path args buffer)
+  "Review REQUEST to PATH with ARGS and the state of BUFFER."
+  (let* ((id (and buffer (agent-remote--instance buffer)))
+         (backend (and buffer (agent--detect-backend buffer)))
+         (target (and buffer
+                      (format "%s\n%s · %s\n%s" (buffer-name buffer) backend
+                              (agent--session-account-name buffer)
+                              (buffer-local-value 'default-directory buffer))))
+         (effect
+          (pcase path
+            ("/api/new"
+             (let* ((file-name-handler-alist nil)
+                    (dir (file-truename (agent-remote--directory (alist-get 'directory args))))
+                    (name (intern-soft (alist-get 'backend args)))
+                    (selection (alist-get 'account args))
+                    (account (if selection (agent--selected-account name selection)
+                               (agent-account-resolve name nil dir))))
+               (unless (assq name agent-backends) (user-error "Unknown backend"))
+               (setf (alist-get 'directory args) dir (alist-get 'account args) account)
+               (setq request (plist-put request :body (json-serialize args)))
+               (format "Start %s as %s\n%s" name (or account "default") dir)))
+            ("/api/report"
+             (let ((text (string-trim (alist-get 'text args))))
+               (format "Publish a GitHub issue in %s\n%s\n\n%s"
+                       agent-report-repository (agent-report-title text)
+                       (agent-report-body text "the phone"))))
+            ("/api/key"
+             (let* ((state (agent-remote--input buffer))
+                    (key (alist-get 'key args))
+                    (screen (agent-remote--buffer-tail buffer))
+                    (card (plist-get (agent-session-screen-state buffer screen) :card))
+                    (dialog (plist-get state :dialog))
+                    (text (if dialog card (or (plist-get state :input) ""))))
+               (unless (and (assoc key agent-session-keys) (stringp text)
+                            (or (not dialog) (not (string-blank-p text)))
+                            (equal text (agent-remote--clean text)))
+                 (user-error "Review this input in Emacs"))
+               (format "Send %s to %s\n%s\n\n%s" key
+                       (if dialog "this dialog" "the prompt") target text)))
+            ("/api/restart"
+             (let* ((selection (alist-get 'account args))
+                    (account (agent--selected-account backend selection)))
+               (setq request (plist-put request :reviewed-account account))
+               (format "Restart and resume under %s. Set the default to %s.\n%s"
+                       account selection target)))
+            ("/api/exit"
+             (format "Exit %s exit work\n%s"
+                     (if (eq :false (alist-get 'skills args)) "without" "with") target))
+            ("/api/settings"
+             (format "Change %s to %s\n%s" (alist-get 'setting args)
+                     (alist-get 'value args) target))
+            (_ (user-error "Unknown operation")))))
+    (emacs-mobile-access-confirm-action
+     request "Review Agents action" effect
+     (list id (and buffer (agent-remote--model buffer))
+           (and buffer (agent-remote--effort buffer))
+           (and buffer (agent-remote--fast-mode buffer))
+           (and (equal path "/api/key") (agent-remote--buffer-tail buffer)))
+     (lambda () (agent-remote--dispatch request)))))
+
+(defun agent-remote--authorized (request)
+  "Classify each authenticated REQUEST before it reaches the session API."
+  (condition-case err
+      (let* ((path (plist-get request :path))
+             (get (equal "GET" (plist-get request :method)))
+             (role (plist-get request :access))
+             (record (plist-get request :enrollment))
+             (request (plist-put request :headers
+                                 (list (cons "host" (agent-remote--authority))
+                                       (cons "x-agent-remote" "1")))))
+        (unless (emacs-mobile-access-active-p record) (user-error "Revoked"))
+        (cond
+         ((and get (eq role 'alerts) (equal path "/api/notifications"))
+          (agent-remote--alerts request))
+         ((not (eq role 'control)) (emacs-mobile-access--denied))
+         ((and get (equal path "/api/resolve")) (agent-remote--resolve request))
+         ((and get (equal path "/api/output"))
+          (let* ((buffer (agent-remote--session-buffer (agent-remote--query-param request "id")))
+                 (output (agent-remote--output request)))
+            (dolist (field '(:output :screen))
+              (when (plist-get output field)
+                (setq output (plist-put output field
+                                        (agent-remote--clean (plist-get output field))))))
+            (agent-remote--json (plist-put output :instance (agent-remote--instance buffer)))))
+         ((and get (member path '("/api/sessions" "/api/history" "/api/accounts"
+                                  "/api/settings" "/api/icons" "/api/backends"
+                                  "/api/directories")))
+          (when (equal path "/api/history") (agent-remote--clean ""))
+          (agent-remote--dispatch request))
+         ((or get (not (equal "POST" (plist-get request :method))))
+          (emacs-mobile-access--denied))
+         ((member path '("/api/attach" "/api/snooze" "/api/notify" "/api/bookmark"))
+          (agent-remote--dispatch request))
+         (t
+          (let* ((args (agent-remote--json-body request))
+                 (buffer (unless (member path '("/api/new" "/api/report"))
+                           (agent-remote--session-buffer (alist-get 'id args)))))
+            (if (equal path "/api/send")
+                (progn
+                  (unless (equal (alist-get 'instance args) (agent-remote--instance buffer))
+                    (user-error "Session changed. Review before sending"))
+                  (when (plist-get (agent-remote--input buffer) :dialog)
+                    (user-error "Review the permission dialog separately"))
+                  (agent-remote--dispatch request))
+              (agent-remote--review request path args buffer))))))
+    (user-error (agent-remote--error "409 Conflict" (cadr err)))
+    (error (agent-remote--error "400 Bad Request" "Cannot establish the effect. Refresh"))))
 
 (defun agent-remote--authority ()
   "Return the host and port requests must name, as \"HOST:PORT\".
@@ -361,7 +557,8 @@ whose final element is the port."
   (and (vectorp address)
        (= (length address) 5)
        (seq-some (lambda (network)
-                   (agent-remote--address-in-network-p address network))
+                   (and (not (string-match-p ":" network))
+                        (agent-remote--address-in-network-p address network)))
                  agent-remote-allowed-networks)))
 
 (defun agent-remote--address-in-network-p (address network)
@@ -1071,7 +1268,10 @@ Return the name of the new session buffer, which the phone follows."
     (unless (stringp account)
       (user-error "No account given"))
     (list :ok t
-          :id (buffer-name (agent-restart-with-account buffer account)))))
+          :id (buffer-name
+               (if-let* ((reviewed (plist-get request :reviewed-account)))
+                   (agent-restart-with-account buffer account reviewed)
+                 (agent-restart-with-account buffer account))))))
 
 (defun agent-remote--icons ()
   "Return a table of each backend's name to its icon's SVG source.

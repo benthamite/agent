@@ -353,6 +353,7 @@
     </select>
     <button class="toggle" id="list-sort-direction"></button>
     <span id="list-status" class="status"></span>
+    <button class="toggle" id="lock">Lock</button>
     <button class="toggle" id="list-report">Report</button>
     <button class="toggle bell" id="list-notify" hidden></button>
   </header>
@@ -653,7 +654,10 @@ function arrange(sessions, saved) {
 // such as a restart may still have taken effect.
 const POLL_TIMEOUT_MS = 8000;
 
+$("lock").onclick = mobile.lock;
+const sessionInstances = new Map();
 async function api(path, body) {
+  if (path === "/api/send") body.instance = sessionInstances.get(body.id);
   const options = body === undefined
     ? { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }
     : {
@@ -661,10 +665,11 @@ async function api(path, body) {
         headers: { "Content-Type": "application/json", "X-Agent-Remote": "1" },
         body: JSON.stringify(body)
       };
-  const response = await fetch(path, options);
+  const response = await mobile.request(path, options);
   reloadIfOutdated(response.headers.get("X-Agent-Remote-Version"));
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || response.statusText);
+  if (data.instance) sessionInstances.set(data.id, data.instance);
   return data;
 }
 
@@ -2735,7 +2740,11 @@ function setViewing(id) {
 window.agentNotifyModeChanged = showNotifyChange;
 
 // The app calls this when a notification about session ID is tapped.
-window.agentOpenSession = (id, name) => {
+window.agentOpenSession = async reference => {
+  let id, name;
+  try {
+    ({id, name} = await api("/api/resolve?ref=" + encodeURIComponent(reference)));
+  } catch (e) { alertError(e); return; }
   closeSheets();
   if (current === id) {
     refreshSession(true);

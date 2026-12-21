@@ -3090,6 +3090,9 @@ decision is no longer the one with ID, is left as it is."
     (agent-auto--at-task-saving
      marker (lambda () (agent-decision-update function)))))
 
+(defvar agent-auto--delivery-scope nil
+  "Additional reviewed delivery restrictions for the current answer.")
+
 (defun agent-auto--answer-message (record marker)
   "Return the message that gives a session the answer RECORD holds.
 MARKER is at the task.  The message says what the user chose, or his
@@ -3107,6 +3110,7 @@ for a send is given verbatim, with the conversation it goes to."
                title)
        (mapconcat #'agent-auto--choice-message (agent-decision-chosen record)
                   "\n\n")
+       agent-auto--delivery-scope
        "When you are done, end your reply with a status line, as before."))))
 
 (defun agent-auto--choice-message (choice)
