@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Render the real Agents WebView on an isolated display with synthetic data.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+device=(adb -s "${1:?Pass the serial of the test device}")
+bridge=$(cd "${EMACS_MOBILE_BRIDGE:?Set EMACS_MOBILE_BRIDGE to the bridge checkout}" && pwd)
+app=net.stafforini.agentremote.preview
+[[ $("${device[@]}" shell am get-current-user) == 0 ]]
+[[ -z $("${device[@]}" shell pm list packages --user 0 "$app") ]] || exit 1
+work=$(mktemp -d "${TMPDIR:-/tmp}/agents-phone.XXXXXXXX")
+installed=no
+finish() {
+  rc=$?
+  trap - EXIT
+  if [[ $installed == yes ]]; then "${device[@]}" uninstall "$app" || rc=1; fi
+  find "$work" -depth -delete
+  exit "$rc"
+}
+trap finish EXIT
+cd "$work"
+cp -R "$here/res" "$here/src" "$here/version.env" "$here/build.sh" .
+# Keep R and the main activity's class name distinct from the installed app.
+sed -i '' 's/^package net.stafforini.agentremote;$/package net.stafforini.agentremote.preview;/' build.sh
+find src -name '*.java' -exec sed -i '' 's/^package net.stafforini.agentremote;$/package net.stafforini.agentremote.preview;/' {} +
+dir=src/net/stafforini/agentremote
+cp "$here/test/Offscreen.java" "$here/test/PreviewChannel.java" "$dir/"
+sed -i '' -e '/import net.stafforini.mobilebridge.MobileAccess;/d' \
+  -e 's/MobileAccess/PreviewChannel/g' \
+  -e 's/req.getUrl().equals(base)) return null;/req.getUrl().equals(base)) return PreviewChannel.page(MainActivity.this);/' "$dir/MainActivity.java"
+grep -q 'PreviewChannel.page' "$dir/MainActivity.java"
+sed -e "s/package=\"net.stafforini.agentremote\"/package=\"$app\"/" \
+    -e '/android.permission.INTERNET/d' \
+    -e "/<application/i\\
+    <instrumentation android:name=\"$app.Offscreen\" android:targetPackage=\"$app\"/>
+" "$here/AndroidManifest.xml" > AndroidManifest.xml
+mkdir -p res/raw
+python3 - "$here/../etc/agent-remote.html" "$bridge/mobile.js" <<'PY'
+from pathlib import Path
+from sys import argv
+html=Path(argv[1]).read_text()
+assert html.count("<script>")==1
+Path("res/raw/sessions.html").write_text(html.replace("<script>", "<script>"+Path(argv[2]).read_text()))
+PY
+EMACS_MOBILE_BRIDGE="$bridge" AGENT_REMOTE_KEYSTORE="$work/preview.jks" \
+  AGENT_REMOTE_URL=https://agents.invalid:8444/ ./build.sh
+"${device[@]}" install --no-incremental --user 0 -t build/agent-remote.apk
+installed=yes
+for phase in cover wide; do
+  "${device[@]}" shell am instrument --user 0 -w -r -e test "$phase" \
+    "$app/$app.Offscreen" >result
+  cat result
+  grep -q "^INSTRUMENTATION_RESULT: passed=$phase" result
+  grep -q "^INSTRUMENTATION_CODE: -1" result
+done
