@@ -51,7 +51,7 @@ public final class Offscreen extends Instrumentation {
     if (virtual.getDisplay().getDisplayId()==0) throw new RuntimeException("not isolated");
     presentation = new Presentation(ctx,virtual.getDisplay());
     presentation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-      |WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_SECURE);
+      |WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
     // Run the actual lifecycle with the activity's content attached only to
     // this presentation. Never launch an activity on the user's display.
     Intent intent=new Intent(ctx,MainActivity.class);
@@ -59,6 +59,8 @@ public final class Offscreen extends Instrumentation {
         (Application)ctx.getApplicationContext(),intent,
         ctx.getPackageManager().getActivityInfo(intent.getComponent(),0),"Agents",null,null,null);
     callActivityOnCreate(activity,null);
+    if ((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE)!=0)
+      throw new AssertionError("Agents must allow screenshots on every screen");
     ViewGroup content=activity.findViewById(android.R.id.content);
     root=(FrameLayout)content.getChildAt(0);
     content.removeView(root);

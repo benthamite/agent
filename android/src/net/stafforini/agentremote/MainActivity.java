@@ -98,7 +98,6 @@ public class MainActivity extends Activity {
   protected void onCreate(Bundle state) {
     super.onCreate(state);
     access = new MobileAccess(this, "Agents");
-    getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
 
     FrameLayout root = new FrameLayout(this);
     web = new WebView(this);

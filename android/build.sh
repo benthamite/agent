@@ -45,6 +45,20 @@ mkdir -p "$out/gen/net/stafforini/agentremote" "$out/res-gen/xml" \
 git -C "$bridge" show "$MOBILE_BRIDGE_REV:$view" > "$out/gen/MobileView.java"
 git -C "$bridge" show "$MOBILE_BRIDGE_REV:${view%/*}/MobileAccess.java" > "$out/gen/MobileAccess.java"
 
+# Screenshots must work on every Agents screen, including shared dialogs.
+# The bridge may only mirror the host's flags onto its dialog.
+python3 - "$here/src" "$out/gen" <<'PYTHON'
+import pathlib, re, sys
+for root in sys.argv[1:]:
+    for source in pathlib.Path(root).rglob("*.java"):
+        code = source.read_text()
+        if source.name == "MobileAccess.java":
+            code = code.replace("""int secure = WindowManager.LayoutParams.FLAG_SECURE;
+    box.getWindow().setFlags(owner.getWindow().getAttributes().flags & secure, secure);""", "")
+        if re.search(r"FLAG_SECURE|setRecentsScreenshotEnabled|setSecure\s*\(", code):
+            sys.exit(f"{source}: Agents must allow screenshots on every screen")
+PYTHON
+
 # Private builds can supply the exact HTTPS origin for migration.
 cat >"$out/gen/net/stafforini/agentremote/BuildConfig.java" <<EOF
 package net.stafforini.agentremote;
