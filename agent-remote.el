@@ -397,65 +397,43 @@ reads it at launch, so it takes effect once Emacs is restarted."
         (user-error "Cannot verify the current prompt. Refresh"))
       input)))
 
-(defun agent-remote--review (request path args buffer)
-  "Review REQUEST to PATH with ARGS and the state of BUFFER."
-  (let* ((id (and buffer (agent-remote--instance buffer)))
-         (backend (and buffer (agent--detect-backend buffer)))
-         (target (and buffer
-                      (format "%s\n%s · %s\n%s" (buffer-name buffer) backend
-                              (agent--session-account-name buffer)
-                              (buffer-local-value 'default-directory buffer))))
-         (effect
-          (pcase path
-            ("/api/new"
-             (let* ((file-name-handler-alist nil)
-                    (dir (file-truename (agent-remote--directory (alist-get 'directory args))))
-                    (name (intern-soft (alist-get 'backend args)))
-                    (selection (alist-get 'account args))
-                    (account (if selection (agent--selected-account name selection)
-                               (agent-account-resolve name nil dir))))
-               (unless (assq name agent-backends) (user-error "Unknown backend"))
-               (setf (alist-get 'directory args) dir (alist-get 'account args) account)
-               (setq request (plist-put request :body (json-serialize args)))
-               (format "Start %s as %s\n%s" name (or account "default") dir)))
-            ("/api/report"
-             (let ((text (string-trim (alist-get 'text args))))
-               (format "Publish a GitHub issue in %s\n%s\n\n%s"
-                       agent-report-repository (agent-report-title text)
-                       (agent-report-body text "the phone"))))
-            ("/api/key"
-             (let* ((state (agent-remote--input buffer))
-                    (key (alist-get 'key args))
-                    (screen (agent-remote--buffer-tail buffer))
-                    (card (plist-get (agent-session-screen-state buffer screen) :card))
-                    (dialog (plist-get state :dialog))
-                    (text (if dialog card (or (plist-get state :input) ""))))
-               (unless (and (assoc key agent-session-keys) (stringp text)
-                            (or (not dialog) (not (string-blank-p text)))
-                            (equal text (agent-remote--clean text)))
-                 (user-error "Review this input in Emacs"))
-               (format "Send %s to %s\n%s\n\n%s" key
-                       (if dialog "this dialog" "the prompt") target text)))
-            ("/api/restart"
-             (let* ((selection (alist-get 'account args))
-                    (account (agent--selected-account backend selection)))
-               (setq request (plist-put request :reviewed-account account))
-               (format "Restart and resume under %s. Set the default to %s.\n%s"
-                       account selection target)))
-            ("/api/exit"
-             (format "Exit %s exit work\n%s"
-                     (if (eq :false (alist-get 'skills args)) "without" "with") target))
-            ("/api/settings"
-             (format "Change %s to %s\n%s" (alist-get 'setting args)
-                     (alist-get 'value args) target))
-            (_ (user-error "Unknown operation")))))
-    (emacs-mobile-access-confirm-action
-     request "Review Agents action" effect
-     (list id (and buffer (agent-remote--model buffer))
-           (and buffer (agent-remote--effort buffer))
-           (and buffer (agent-remote--fast-mode buffer))
-           (and (equal path "/api/key") (agent-remote--buffer-tail buffer)))
-     (lambda () (agent-remote--dispatch request)))))
+(defun agent-remote--act (request path args buffer)
+  "Carry out REQUEST to PATH with ARGS on BUFFER at once.
+The unlocked, enrolled app is the authorization, so nothing is asked.
+Refuse an operation whose target cannot be established."
+  (pcase path
+    ("/api/new"
+     (let* ((file-name-handler-alist nil)
+            (dir (file-truename (agent-remote--directory (alist-get 'directory args))))
+            (name (intern-soft (alist-get 'backend args)))
+            (selection (alist-get 'account args)))
+       (unless (assq name agent-backends) (user-error "Unknown backend"))
+       (setf (alist-get 'directory args) dir
+             (alist-get 'account args)
+             (if selection (agent--selected-account name selection)
+               (agent-account-resolve name nil dir)))
+       (setq request (plist-put request :body (json-serialize args)))))
+    ("/api/key" (agent-remote--check-key (alist-get 'key args) buffer))
+    ("/api/restart"
+     (setq request (plist-put request :reviewed-account
+                              (agent--selected-account (agent--detect-backend buffer)
+                                                       (alist-get 'account args)))))
+    ((or "/api/report" "/api/exit" "/api/settings"))
+    (_ (user-error "Unknown operation")))
+  (agent-remote--dispatch request))
+
+(defun agent-remote--check-key (key buffer)
+  "Refuse KEY unless what it would answer in BUFFER is known."
+  (let* ((state (agent-remote--input buffer))
+         (screen (agent-remote--buffer-tail buffer))
+         (dialog (plist-get state :dialog))
+         (text (if dialog
+                   (plist-get (agent-session-screen-state buffer screen) :card)
+                 (or (plist-get state :input) ""))))
+    (unless (and (assoc key agent-session-keys) (stringp text)
+                 (or (not dialog) (not (string-blank-p text)))
+                 (equal text (agent-remote--clean text)))
+      (user-error "Answer this in Emacs"))))
 
 (defun agent-remote--authorized (request)
   "Classify each authenticated REQUEST before it reaches the session API."
@@ -499,9 +477,9 @@ reads it at launch, so it takes effect once Emacs is restarted."
                   (unless (equal (alist-get 'instance args) (agent-remote--instance buffer))
                     (user-error "Session changed. Review before sending"))
                   (when (plist-get (agent-remote--input buffer) :dialog)
-                    (user-error "Review the permission dialog separately"))
+                    (user-error "Answer the permission dialog first"))
                   (agent-remote--dispatch request))
-              (agent-remote--review request path args buffer))))))
+              (agent-remote--act request path args buffer))))))
     (user-error (agent-remote--error "409 Conflict" (cadr err)))
     (error (agent-remote--error "400 Bad Request" "Cannot establish the effect. Refresh"))))
 

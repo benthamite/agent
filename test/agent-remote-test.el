@@ -1881,15 +1881,36 @@ Keys are (DOMAIN . KEY) pairs; the variable `settings' holds them."
         (should (equal "200 OK" (car (agent-remote--authorized req))))
         (setq dialog t)
         (should (equal "409 Conflict" (car (agent-remote--authorized req))))
-        (let* ((key (plist-put (copy-sequence req) :path "/api/key"))
-               (review (agent-remote--authorized key)))
-          (should (equal "428 Precondition Required" (car review)))
-          (setq screen "Two")
-          (should (equal "409 Conflict"
-                         (car (agent-remote--authorized
-                               (plist-put key :confirmation
-                                          (gethash "approval" (json-parse-string (nth 2 review)))))))))
-        (should (= 1 calls))))))
+        (let ((key (plist-put (copy-sequence req) :path "/api/key")))
+          (should (equal "200 OK" (car (agent-remote--authorized key))))
+          (setq screen "")
+          (should (equal "409 Conflict" (car (agent-remote--authorized key)))))
+        (should (= 2 calls))))))
+
+(ert-deftest agent-remote-test-actions-run-without-confirmation ()
+  "Carry out every session action on the first request."
+  (let ((agent-backends '((stub))) (done nil))
+    (cl-letf (((symbol-function 'emacs-mobile-access-active-p) (lambda (_) t))
+              ((symbol-function 'agent-remote--authority) (lambda () "test"))
+              ((symbol-function 'agent-remote--session-buffer) (lambda (_) (current-buffer)))
+              ((symbol-function 'agent-remote--directory) (lambda (_) temporary-file-directory))
+              ((symbol-function 'agent--detect-backend) (lambda (_) 'stub))
+              ((symbol-function 'agent--selected-account) (lambda (&rest _) "A"))
+              ((symbol-function 'agent-account-resolve) (lambda (&rest _) "A"))
+              ((symbol-function 'agent-remote--dispatch)
+               (lambda (request) (push (plist-get request :path) done) '("200 OK"))))
+      (dolist (path '("/api/new" "/api/report" "/api/restart" "/api/exit" "/api/settings"))
+        (should (equal "200 OK"
+                       (car (agent-remote--authorized
+                             (list :method "POST" :path path :access 'control
+                                   :enrollment '((id . "a"))
+                                   :body "{\"id\":\"s\",\"backend\":\"stub\",\"text\":\"x\"}")))))
+        (should (equal path (car done))))
+      (should (= 5 (length done)))
+      (should (equal "409 Conflict"
+                     (car (agent-remote--authorized
+                           (list :method "POST" :path "/api/other" :access 'control
+                                 :enrollment '((id . "a")) :body "{\"id\":\"s\"}"))))))))
 
 (ert-deftest agent-remote-test-task-review-binds-the-actual-reply ()
   (require 'agent-mobile-task)

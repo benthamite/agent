@@ -3,8 +3,8 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; The desktop task owner builds the plan from Org on both passes.  Only
-;; the signed confirmation callback can call its action.  No key emulation.
+;; The desktop task owner builds the plan from Org.  Only an authenticated
+;; request can call its action.  No key emulation.
 
 ;;; Code:
 
@@ -179,7 +179,7 @@ Only the session already attached to the current task is eligible."
 (defun agent-mobile-task-plan (request context)
   "Describe the current task or prepare REQUEST with trusted CONTEXT.
 An action returns its review, comparison data and a zero-argument
-function.  The caller must authenticate and confirm it before use."
+function.  The caller must authenticate the request before use."
   (let* ((action (alist-get 'action request))
          (marker (point-marker))
          (title (substring-no-properties (org-get-heading t t t t)))
