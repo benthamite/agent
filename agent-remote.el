@@ -320,19 +320,27 @@ reads it at launch, so it takes effect once Emacs is restarted."
 
 (defun agent-remote--private (request)
   "Admit REQUEST from the private proxy, then verify the app."
+  (if (agent-remote-admits-p request)
+      (emacs-mobile-access-dispatch
+       "Agents" agent-remote-origin request
+       (lambda () (emacs-mobile-access-page (agent-remote--page)))
+       #'agent-remote--authorized)
+    (emacs-mobile-access--denied)))
+
+(defun agent-remote-admits-p (request)
+  "Return non-nil if REQUEST came by HTTPS from one of the allowed networks.
+They are `agent-remote-allowed-networks', and the private proxy says
+where REQUEST came from.  Another app served to the same devices can use
+this too."
   (let* ((headers (plist-get request :headers))
          (peer (cdr (assoc "x-forwarded-for" headers))))
-    (if (and (equal (cdr (assoc "x-forwarded-proto" headers)) "https")
-             (stringp peer)
-             (or (member (concat peer "/128") agent-remote-allowed-networks)
-                 (and (string-match-p "\\`[0-9]+\\(?:\\.[0-9]+\\)\\{3\\}\\'" peer)
-                      (agent-remote--peer-allowed-p
-                       (vconcat (mapcar #'string-to-number (split-string peer "\\.")) [0])))))
-        (emacs-mobile-access-dispatch
-         "Agents" agent-remote-origin request
-         (lambda () (emacs-mobile-access-page (agent-remote--page)))
-         #'agent-remote--authorized)
-      (emacs-mobile-access--denied))))
+    (and (equal (cdr (assoc "x-forwarded-proto" headers)) "https")
+         (stringp peer)
+         (or (member (concat peer "/128") agent-remote-allowed-networks)
+             (and (string-match-p "\\`[0-9]+\\(?:\\.[0-9]+\\)\\{3\\}\\'" peer)
+                  (agent-remote--peer-allowed-p
+                   (vconcat (mapcar #'string-to-number (split-string peer "\\.")) [0]))))
+         t)))
 
 (defun agent-remote--alert (event record)
   "Build a generic alert for EVENT with a short-lived link for RECORD."
