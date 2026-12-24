@@ -296,7 +296,8 @@ dispatch on it.
 A backend whose sessions can be given a model and a reasoning effort as
 they start provides the optional keys `:models' and `:efforts', and its
 `:start-session' function then takes the keys `:model' and `:effort',
-each a string.  `:models' is a function of no argument that returns the
+each a string, and `:fast', the symbol `on' or `off', or nil for the
+fast mode the backend is set up to use.  `:models' is a function of no argument that returns the
 names of the models to offer, and `:efforts' a function of a model's
 name, or nil for the model a session gets when none is named, that
 returns that model's effort levels, lowest first.  The compose buffer of
@@ -462,6 +463,14 @@ with a trailing slash.")
 It records an id and never selects a conversation: to resume one, pass
 `:resume-id' to `agent-start-session', which refuses a set id without it."))
 
+(defvar agent-start-settings nil
+  "Settings for the new sessions started while this is bound, or nil.
+A plist of `:model', `:effort' and `:fast' as a backend's
+`:start-session' function takes them.  A caller of a command that starts
+a session, such as `agent-act-on-tasks', binds it to give that session
+settings of its own.  A setting the start itself names comes first, and a
+resumed session keeps the settings it has.")
+
 (cl-defun agent-start-session (session &rest options
                                        &key initial-prompt resume-id
                                        &allow-other-keys)
@@ -534,7 +543,10 @@ Return the new session buffer."
          (agent--captured-prompts-follow
           (agent--mark-named
            (apply (agent-backend-start-session (agent-backend backend))
-                  session options)
+                  session
+                  (if resume-id options
+                    ;; The first value of a key is the one that counts.
+                    (append options agent-start-settings)))
            typed))
          initial-prompt)))))
 

@@ -140,11 +140,18 @@
 (defun agent-mobile-task--navigation (source)
   "Issue a single-use link for the same device's Agents app as SOURCE.
 Only the session already attached to the current task is eligible."
-  (when (and (equal "Protean" (alist-get 'service source))
+  (agent-mobile-task-link
+   source (plist-get (run-hook-with-args-until-success
+                      'agent-recorded-session-functions)
+                     :buffer)))
+
+(defun agent-mobile-task-link (source buffer)
+  "Issue a single-use link to the session BUFFER for the device of SOURCE.
+SOURCE is the enrollment of the app that asks, and the link opens in the
+Agents app paired on the same device.  Return nil when there is none."
+  (when (and (member (alist-get 'service source) '("Protean" "Tasks"))
              (emacs-mobile-access-active-p source))
-    (when-let* ((buffer (plist-get (run-hook-with-args-until-success
-                                    'agent-recorded-session-functions) :buffer))
-                ((buffer-live-p buffer))
+    (when-let* (((buffer-live-p buffer))
                 (target (seq-find
                          (lambda (record)
                            (emacs-mobile-access--same record "Agents" (alist-get 'device source)))
@@ -153,6 +160,36 @@ Only the session already attached to the current task is eligible."
       (emacs-mobile-access--issue
        agent-remote--references
        (list (alist-get 'id target) buffer (agent-remote--instance buffer)) 600))))
+
+(defun agent-mobile-task-start (marker &optional settings)
+  "Act on the task at MARKER as `agent-act-on-tasks' does, asking nothing.
+That is for a paired device whose user swiped the task, which stands for
+the approval its text can need.  SETTINGS are the `agent-start-settings'
+of a new session.  No session is shown.  Return (STATE . BUFFER): STATE
+is `started', `resumed' or `running', and BUFFER the task's session.
+Signal a `user-error' that says why when there is no session to show."
+  (let* ((recorded (agent-auto--at-task marker #'agent-auto--recorded-session-p))
+         (context (unless recorded
+                    (agent-auto--at-task marker #'agent-auto--context-now)))
+         (directory (plist-get context :directory)))
+    (unless (or recorded (and directory (file-directory-p directory)))
+      (user-error "This task has no existing directory to start in"))
+    (let* ((approval (unless recorded
+                       (agent-auto--approval-hash
+                        directory (or (plist-get context :payload) ""))))
+           (outcome (let ((agent-inhibit-prompts t)
+                          (agent-start-settings settings))
+                      (car (agent-auto--start-unshown (list marker) (list approval)))))
+           (buffer (agent-auto--at-task
+                    marker
+                    (lambda ()
+                      (plist-get (run-hook-with-args-until-success
+                                  'agent-recorded-session-functions)
+                                 :buffer)))))
+      (when (stringp outcome)
+        (user-error "%s" outcome))
+      (cons (if (and recorded (eq outcome 'started)) 'resumed outcome)
+            buffer))))
 
 (defun agent-mobile-task--delegate (request title marker)
   "Prepare a delegation REQUEST for TITLE at MARKER."

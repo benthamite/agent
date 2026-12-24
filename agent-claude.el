@@ -2955,7 +2955,7 @@ interactively."
 ;;;;; Parameterized session start
 
 (cl-defun agent-claude--start-session (session &key initial-prompt resume-id
-                                               fork model effort cleanup-settings)
+                                               fork model effort fast cleanup-settings)
   "Start the Claude Code session described by SESSION; return its buffer.
 SESSION is an `agent-session'.  INITIAL-PROMPT is passed to the Claude
 CLI as the opening user message, as text whatever it begins with; see
@@ -2963,7 +2963,8 @@ CLI as the opening user message, as text whatever it begins with; see
 FORK non-nil adds `--fork-session' to a resume.  MODEL and EFFORT are
 the model and the effort level the session runs from its first turn,
 each a string the CLI's `--model' and `--effort' take, or nil for the
-ones the CLI is set up to use.  CLEANUP-SETTINGS names a settings file
+ones the CLI is set up to use.  FAST is `on' or `off', the fast mode it
+starts with, or nil likewise.  CLEANUP-SETTINGS names a settings file
 with fast mode off for this launch alone.  The session account
 is bound as `agent-account--starting' by `agent-start-session' so
 environment hooks see it at spawn time.
@@ -2998,8 +2999,11 @@ since exited would otherwise send the session's status elsewhere."
                        (list "attach" attach-id)
                      (append (when resume-id (list "--resume" resume-id))
                              (when fork (list "--fork-session"))
-                             (when cleanup-settings
-                               (list "--settings" cleanup-settings))
+                             (when-let* ((settings
+                                          (or cleanup-settings
+                                              (and fast (agent-claude--fast-settings-file
+                                                         (eq fast 'on))))))
+                               (list "--settings" settings))
                              (agent-claude--setting-arguments model effort)
                              (agent-claude--prompt-arguments initial-prompt))))
          (buffer (let ((claude-code-program-switches
@@ -3017,10 +3021,15 @@ since exited would otherwise send the session's status elsewhere."
 
 (defun agent-claude--cleanup-settings-file ()
   "Return a private settings override with fast mode off for cleanup."
+  (agent-claude--fast-settings-file nil))
+
+(defun agent-claude--fast-settings-file (enabled)
+  "Return a private settings override that turns fast mode on if ENABLED.
+It turns fast mode off otherwise."
   (let* ((value (agent-claude--settings-switch-value claude-code-program-switches))
          (settings (if value (agent-claude--read-settings-value value)
                      (make-hash-table :test #'equal))))
-    (puthash "fastMode" :false settings)
+    (puthash "fastMode" (if enabled t :false) settings)
     (agent-claude--session-settings-file settings)))
 
 (defun agent-claude--setting-arguments (model effort)

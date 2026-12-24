@@ -1421,6 +1421,28 @@ for each turn."
                          '("configured" nil))))
       (kill-buffer buffer))))
 
+(ert-deftest agent-codex-test-start-settings-set-fast-mode-in-the-buffer ()
+  "`agent-start-settings' sets fast mode for a new session's thread alone."
+  (let ((buffer (generate-new-buffer " *codex-test-session*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-account-sync) #'ignore)
+                  ((symbol-function 'codex-start-session) (lambda (&rest _) buffer)))
+          (cl-flet ((fast (&rest options)
+                      (with-current-buffer buffer
+                        (kill-local-variable 'codex-app-server-fast-mode))
+                      (apply #'agent-start-session
+                             (agent-session-create :backend 'codex
+                                                   :directory "/tmp/project/"
+                                                   :instance "fix")
+                             options)
+                      (and (local-variable-p 'codex-app-server-fast-mode buffer)
+                           (buffer-local-value 'codex-app-server-fast-mode buffer))))
+            (let ((agent-start-settings '(:fast off)))
+              (should (eq 'off (fast)))
+              (should-not (fast :resume-id "abc")))
+            (should-not (fast))))
+      (kill-buffer buffer))))
+
 (ert-deftest agent-codex-test-start-session-leaves-unset-settings-alone ()
   "A session given no model and no effort gets nothing of its own."
   (let ((buffer (generate-new-buffer " *codex-test-session*"))

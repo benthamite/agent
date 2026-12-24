@@ -2492,6 +2492,50 @@ Run the hook as session UUID with state files in STATUS-DIR."
             (should-not (funcall start))))
       (kill-buffer buffer))))
 
+(ert-deftest agent-claude-test-start-settings-reach-new-sessions-only ()
+  "`agent-start-settings' gives a new session its settings, and no other."
+  (let ((buffer (generate-new-buffer " *claude-test-session*"))
+        captured)
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-account-sync) #'ignore)
+                  ((symbol-function 'agent-claude--fast-settings-file)
+                   (lambda (enabled) (if enabled "fast-on" "fast-off")))
+                  ((symbol-function 'agent-claude--background-attach-id) #'ignore)
+                  ((symbol-function 'agent-claude--record-session-id) #'ignore)
+                  ((symbol-function 'agent-claude--conversation-resume-id)
+                   (lambda (_session id _fork) id))
+                  ((symbol-function 'claude-code--start)
+                   (lambda (_arg switches &rest _) (setq captured switches) buffer)))
+          (cl-flet ((start (&rest options)
+                      (apply #'agent-start-session
+                             (agent-session-create :backend 'claude-code
+                                                   :directory "/tmp/project/"
+                                                   :instance "fix")
+                             options)
+                      captured))
+            (let ((agent-start-settings '(:model "opus" :effort "low" :fast on)))
+              (should (equal (start) '("--settings" "fast-on" "--model" "opus"
+                                       "--effort" "low")))
+              (should (equal (start :effort "max")
+                             '("--settings" "fast-on" "--model" "opus"
+                               "--effort" "max")))
+              (should (equal (start :resume-id "abc") '("--resume" "abc"))))
+            (let ((agent-start-settings '(:fast off)))
+              (should (equal (start) '("--settings" "fast-off"))))
+            (should-not (start))))
+      (kill-buffer buffer))))
+
+(ert-deftest agent-claude-test-fast-settings-file-sets-fast-mode ()
+  "The settings file says whether fast mode is on."
+  (let (settings)
+    (cl-letf (((symbol-function 'agent-claude--session-settings-file)
+               (lambda (base) (setq settings base) "file")))
+      (let ((claude-code-program-switches nil))
+        (agent-claude--fast-settings-file t)
+        (should (eq t (gethash "fastMode" settings)))
+        (agent-claude--cleanup-settings-file)
+        (should (eq :false (gethash "fastMode" settings)))))))
+
 (ert-deftest agent-claude-test-model-survives-the-vterm-shell ()
   "With the vterm terminal a model's name comes through the shell unchanged."
   (let ((claude-code-terminal-backend 'vterm)

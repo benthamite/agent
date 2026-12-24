@@ -2271,17 +2271,7 @@ echo area; see `agent-auto--show-started' and
           (unwind-protect
               (let ((approvals (agent-auto--approve-some
                                 (mapcar #'agent-auto--start-plan markers))))
-                (save-selected-window
-                  (let ((display-buffer-overriding-action
-                         '(display-buffer-no-window (allow-no-window . t)))
-                        ;; The backend is then asked for once, not for each task.
-                        (agent-reuse-backend-choice t)
-                        (current-prefix-arg nil)
-                        (agent-before-new-session-functions
-                         (cons #'agent-auto--approved-start-p
-                               agent-before-new-session-functions)))
-                    (cl-mapcar #'agent-auto--start-marked-task
-                               markers approvals))))
+                (agent-auto--start-unshown markers approvals))
             (dolist (marker markers)
               (when marker
                 (set-marker marker nil))))))
@@ -2289,6 +2279,21 @@ echo area; see `agent-auto--show-started' and
       (org-agenda-bulk-unmark-all)
       (agent-auto--show-started outcomes))
     (message "%s" (agent-auto--started-report outcomes))))
+
+(defun agent-auto--start-unshown (markers approvals)
+  "Start a session on the task at each of MARKERS, showing none of them.
+APPROVALS holds the user's approval of each task's text, or nil.  Return
+what came of each, as `agent-auto--start-marked-task' says it."
+  (save-selected-window
+    (let ((display-buffer-overriding-action
+           '(display-buffer-no-window (allow-no-window . t)))
+          ;; The backend is then asked for once, not for each task.
+          (agent-reuse-backend-choice t)
+          (current-prefix-arg nil)
+          (agent-before-new-session-functions
+           (cons #'agent-auto--approved-start-p
+                 agent-before-new-session-functions)))
+      (cl-mapcar #'agent-auto--start-marked-task markers approvals))))
 
 (defun agent-auto--marked-tasks ()
   "Return a marker at each task marked in the current agenda, first marked first.

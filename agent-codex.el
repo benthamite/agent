@@ -112,6 +112,7 @@ When nil, use `codex-sandbox-mode' or the CLI default."
 
 (defvar agent-claude-mode)
 (defvar codex-reasoning-effort)
+(defvar codex-app-server-fast-mode)
 (defvar codex--session-id)
 (defvar-local agent-codex--pending-draft nil
   "Text awaiting the native session's first editable prompt.")
@@ -626,14 +627,15 @@ this account."
 
 (cl-defun agent-codex--start-session (session &key initial-prompt resume-id
                                               fork terminal-backend
-                                              model effort)
+                                              model effort fast)
   "Start the Codex session described by SESSION; return its buffer.
 SESSION is an `agent-session'.  INITIAL-PROMPT is submitted as the
 first user message.  RESUME-ID resumes that session id, or forks it
 into a new session when FORK is non-nil.  TERMINAL-BACKEND overrides
 `codex-terminal-backend' for this session.  MODEL and EFFORT are the
 model and the reasoning effort the session runs from its first turn,
-each a string, or nil for the ones Codex is set up to use; see
+each a string, or nil for the ones Codex is set up to use, and FAST is
+`on' or `off', the fast mode it starts with, or nil likewise; see
 `agent-codex--call-with-settings'.  The session account is
 bound as `agent-account--starting' by `agent-start-session' so
 environment hooks see it at spawn time.  Signal a `user-error' when
@@ -650,7 +652,7 @@ Run at least one turn in it, then branch again"
         (agent--session-source-directory
          (or (agent-session-directory session) (codex--directory))))
   (let ((buffer (agent-codex--call-with-settings
-                 model effort
+                 model effort fast
                  (lambda ()
                    (codex-start-session
                     :directory (agent-session-directory session)
@@ -662,10 +664,11 @@ Run at least one turn in it, then branch again"
     (agent--set-session buffer session)
     buffer))
 
-(defun agent-codex--call-with-settings (model effort start)
+(defun agent-codex--call-with-settings (model effort fast start)
   "Call START, which starts a session, so that it runs MODEL at EFFORT.
 Return the session's buffer, which START returns.  MODEL and EFFORT are
-strings, and a nil one leaves that setting as it is.
+strings, and FAST is `on' or `off', the fast mode of an app-server
+session; a nil one leaves that setting as it is.
 
 `codex-model' and `codex-reasoning-effort' are bound while START runs,
 which is when a terminal session's command line is built from them.  An
@@ -682,7 +685,9 @@ config."
       (when model
         (setq-local codex-model model))
       (when effort
-        (setq-local codex-reasoning-effort effort)))
+        (setq-local codex-reasoning-effort effort))
+      (when fast
+        (setq-local codex-app-server-fast-mode fast)))
     buffer))
 
 ;;;;; Models and efforts offered for a new session

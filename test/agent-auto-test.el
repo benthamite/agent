@@ -4048,6 +4048,77 @@ session on the task at point whatever it records, none is started."
             (should (= (length agent-auto-test--started) 3))
             (should-not shown)))))))
 
+(declare-function agent-mobile-task-start "agent-mobile-task")
+
+(defun agent-auto-test--swiped (root function)
+  "Return what FUNCTION, called at a task in ROOT, starts and leaves there.
+The task's file is a new one each time."
+  (let* ((agent-todo-in-progress-keyword "DOING")
+         (agent-auto-test--started nil)
+         (file (agent-auto-test--listed-tasks root "Answer Ann")))
+    (with-current-buffer (find-file-noselect file)
+      (goto-char (point-min))
+      (search-forward "Answer Ann")
+      (org-back-to-heading t)
+      (agent-auto-test--keeping-buffer (funcall function))
+      (goto-char (point-min))
+      (search-forward "Answer Ann")
+      (prog1 (list (agent-session-directory (caar agent-auto-test--started))
+                   (agent-session-account (caar agent-auto-test--started))
+                   (plist-get (cdar agent-auto-test--started) :initial-prompt)
+                   (length agent-auto-test--started)
+                   (org-get-todo-state)
+                   (and (org-entry-get nil agent-auto-session-property) t)
+                   (buffer-modified-p))
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
+
+(ert-deftest agent-auto-test-a-swipe-does-what-the-key-does ()
+  "A swipe on a phone and `agent-act-on-tasks' start the same session.
+Both leave the task alike.  The swipe shows nothing, asks nothing though
+the task's text needs approval, and starts no second session."
+  (require 'agent-mobile-task)
+  (agent-auto-test--with root
+    (let ((by-key (agent-auto-test--swiped root #'agent-act-on-tasks))
+          (settings nil)
+          (start (symbol-function 'agent-auto-test--start-session)))
+      (cl-letf (((symbol-function 'agent-auto--ask-approval)
+                 (lambda (&rest _) (error "Asked for approval")))
+                ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Asked")))
+                ((symbol-function 'agent-auto-test--start-session)
+                 (lambda (&rest arguments)
+                   (setq settings agent-start-settings)
+                   (apply start arguments))))
+        (let ((agent-auto-approval-functions (list (lambda () t)))
+              (windows (current-window-configuration)))
+          (should (equal by-key
+                         (agent-auto-test--swiped
+                          root
+                          (lambda ()
+                            (let ((first (agent-mobile-task-start
+                                          (point-marker) '(:effort "low" :fast off))))
+                              (should (eq 'started (car first)))
+                              (should (buffer-live-p (cdr first)))
+                              (should (equal (cons 'running (cdr first))
+                                             (agent-mobile-task-start
+                                              (point-marker)))))))))
+          (should (equal settings '(:effort "low" :fast off)))
+          (should-not agent-start-settings)
+          (should (compare-window-configurations
+                   windows (current-window-configuration))))))))
+
+(ert-deftest agent-auto-test-a-swipe-says-why-nothing-starts ()
+  "A task with no existing directory starts nothing and is left as it was."
+  (require 'agent-mobile-task)
+  (agent-auto-test--with root
+    (cl-letf (((symbol-function 'agent-auto--context-now)
+               (lambda () (list :directory "/no/such/directory/" :payload "x"))))
+      (should-error
+       (agent-auto-test--swiped
+        root (lambda () (agent-mobile-task-start (point-marker))))
+       :type 'user-error)
+      (should-not agent-auto-test--started))))
+
 ;; A session that starts can have the agenda built again: agent.el builds
 ;; it when it moves a task to the in-progress keyword from its line, and
 ;; so does a package that keeps its list in step.  Org then resets the
