@@ -191,6 +191,172 @@ Signal a `user-error' that says why when there is no session to show."
       (cons (if (and recorded (eq outcome 'started)) 'resumed outcome)
             buffer))))
 
+;;;; The sessions a task app starts
+
+(defcustom agent-mobile-task-preset-file
+  (locate-user-emacs-file "agent-mobile-task-preset.eld")
+  "File keeping the preset of the sessions a task app starts.
+See `agent-mobile-task-preset' for its contents."
+  :type 'file
+  :group 'agent-remote)
+
+(defvar agent-mobile-task--preset 'unread
+  "The preset of the sessions a task app starts, or `unread'.")
+
+(defun agent-mobile-task-preset ()
+  "Return the preset of the sessions a task app starts, a plist or nil.
+It has `:backend', a key of `agent-backends', and the `:model', `:effort'
+and `:fast' of `agent-start-settings', each only if it was chosen.  It
+applies to the sessions `agent-mobile-task-start-preset' starts and to no
+other."
+  (when (eq agent-mobile-task--preset 'unread)
+    (setq agent-mobile-task--preset
+          (when (file-readable-p agent-mobile-task-preset-file)
+            (with-temp-buffer
+              (insert-file-contents agent-mobile-task-preset-file)
+              (read (current-buffer))))))
+  agent-mobile-task--preset)
+
+(defun agent-mobile-task-configure (backend model effort fast)
+  "Set the preset to BACKEND on MODEL at EFFORT, with FAST mode `on' or `off'.
+BACKEND is a key of `agent-backends'.  A nil one leaves that setting as
+`agent-act-on-tasks' has it.  Signal a `user-error' when BACKEND has no
+such MODEL or MODEL no such EFFORT."
+  (unless (or (null backend) (agent-backend backend))
+    (user-error "Unknown agent"))
+  (unless (memq fast '(nil on off))
+    (user-error "Unknown fast mode"))
+  (let ((choices (agent-mobile-task-preset-choices backend model)))
+    (unless (or (null model) (member model (plist-get choices :models)))
+      (user-error "Unknown model"))
+    (unless (or (null effort) (member effort (plist-get choices :efforts)))
+      (user-error "This model has no effort level %s" effort)))
+  (setq agent-mobile-task--preset
+        (append (and backend (list :backend backend))
+                (and model (list :model model)) (and effort (list :effort effort))
+                (and fast (list :fast fast))))
+  (with-temp-file agent-mobile-task-preset-file
+    (let ((print-length nil) (print-level nil))
+      (prin1 agent-mobile-task--preset (current-buffer)))))
+
+(defun agent-mobile-task-preset-choices (&optional backend model)
+  "Return the preset and what it can be set to, as a plist.
+`:backend' is the backend its sessions start with, `:backends' every one
+as (KEY . LABEL), and `:model', `:effort' and `:fast' what was chosen.
+`:models' and `:efforts' are what that backend offers, the efforts being
+those of the chosen model, and `:default-model' and `:default-effort'
+what a session gets that is given neither.  With BACKEND, a key of
+`agent-backends', describe instead what that one and its MODEL offer."
+  (let* ((preset (agent-mobile-task-preset))
+         (name (or backend (agent-mobile-task--backend)))
+         (model (if backend model (plist-get preset :model)))
+         (struct (or (agent-backend name) (user-error "Unknown agent")))
+         (defaults (when-let* ((function (agent-backend-start-defaults struct)))
+                     (ignore-errors (funcall function nil "~/" model))))
+         (models (agent-backend-models struct))
+         (efforts (agent-backend-efforts struct)))
+    (list :backend name
+          :backends (mapcar (lambda (entry)
+                              (cons (car entry) (agent-backend-label (cdr entry))))
+                            agent-backends)
+          :models (and models (funcall models))
+          :efforts (and efforts (funcall efforts (or model (plist-get defaults :model))))
+          :default-model (plist-get defaults :model)
+          :default-effort (plist-get defaults :effort)
+          :model (plist-get preset :model)
+          :effort (plist-get preset :effort)
+          :fast (plist-get preset :fast))))
+
+(defun agent-mobile-task--backend ()
+  "Return the backend of the sessions a task app starts, a key of `agent-backends'."
+  (or (agent-mobile-task--chosen-backend) agent-todo-backend (agent-auto--backend)))
+
+(defun agent-mobile-task--chosen-backend ()
+  "Return the backend the preset names, if it is still registered, or nil."
+  (when-let* ((chosen (plist-get (agent-mobile-task-preset) :backend))
+              ((agent-backend chosen)))
+    chosen))
+
+(defun agent-mobile-task-start-preset (marker)
+  "Act on the task at MARKER as `agent-mobile-task-start' does, with the preset.
+A new session starts with the backend and the settings of
+`agent-mobile-task-preset'.  Return (STATE . BUFFER), as that function
+does."
+  ;; It is the option `agent-act-on-tasks' reads.
+  (let ((agent-todo-backend (or (agent-mobile-task--chosen-backend)
+                                agent-todo-backend)))
+    (agent-mobile-task-start
+     marker (cl-loop for (key value) on (agent-mobile-task-preset) by #'cddr
+                     unless (eq key :backend) append (list key value)))))
+
+(defvar agent-mobile-task--accounts nil
+  "Accounts of the directories seen, as (BACKEND RULES TABLE).
+They hold as long as BACKEND and RULES are what new sessions use.")
+
+(defun agent-mobile-task-place (directory)
+  "Return what a session started on a task in DIRECTORY depends on, or nil.
+That is a list of DIRECTORY, the account or pool chosen for it and the
+preset.  A caller that showed a task compares it with `equal' before it
+starts a session, to tell whether the session would still be the one its
+user saw.  Return nil when DIRECTORY is nil."
+  (when directory
+    ;; Listing tasks needs no backend; starting a session says when there is none.
+    (let ((backend (ignore-errors (agent-mobile-task--backend))))
+      (unless (and (nth 2 agent-mobile-task--accounts)
+                   (eq backend (nth 0 agent-mobile-task--accounts))
+                   (equal agent-account-directory-rules (nth 1 agent-mobile-task--accounts)))
+        (setq agent-mobile-task--accounts
+              (list backend (copy-tree agent-account-directory-rules)
+                    (make-hash-table :test #'equal))))
+      (list directory
+            (with-memoization (gethash directory (nth 2 agent-mobile-task--accounts))
+              (or (ignore-errors (agent-account-directory-selection
+                                  backend (expand-file-name directory)))
+                  'none))
+            (agent-mobile-task-preset)))))
+
+(defun agent-mobile-task-session (recorded)
+  "Return the live buffer of the session a task records as RECORDED, or nil.
+RECORDED is the value of the task's `agent-auto-session-property'."
+  (and recorded (agent-auto--session-buffer recorded)))
+
+(defun agent-mobile-task-state (recorded)
+  "Return the state of the live session a task records as RECORDED, or nil.
+It is the name of what `agent-session-display-state' returns, or
+\"dialog\" when the session waits at a dialog."
+  (when-let* ((buffer (agent-mobile-task-session recorded)))
+    (if (agent-session-dialog-p buffer)
+        "dialog"
+      (symbol-name (agent-session-display-state buffer)))))
+
+(defun agent-mobile-task-outcome (buffer process)
+  "Return what stopped the session a start led to, or nil if nothing did.
+BUFFER is the buffer the start returned and PROCESS the process it had
+then.  The answer is a sentence for the user of the app: that the session
+ended, or that it waits at a dialog, as one does that asks whether to
+trust its directory.  A start returns before either can be known."
+  (cond ((not (and (buffer-live-p buffer) (eq process (get-buffer-process buffer))
+                   (or (null process) (process-live-p process))))
+         "The session ended; start it again or look in Emacs")
+        ((agent-session-dialog-p buffer)
+         "The session waits at a dialog; answer it in Agents")))
+
+(defun agent-mobile-task-stop (buffer)
+  "Interrupt the turn of session BUFFER, leaving the session open."
+  (agent-session-send-key buffer "esc"))
+
+(defun agent-mobile-task-open (source buffer)
+  "Return a single-use link to the session BUFFER for the device of SOURCE.
+It is the link of `agent-mobile-task-link'.  Signal a `user-error' that
+says why when there is none: the session is gone, it has no id yet, which
+comes a moment after it starts, or the device has no Agents app paired."
+  (unless (buffer-live-p buffer)
+    (user-error "That session is no longer open"))
+  (unless (ignore-errors (agent--session-identity buffer))
+    (user-error "The session is still starting; try again in a moment"))
+  (or (agent-mobile-task-link source buffer)
+      (user-error "Pair the Agents app on this device first")))
+
 (defun agent-mobile-task--delegate (request title marker)
   "Prepare a delegation REQUEST for TITLE at MARKER."
   (let* ((choice (alist-get 'backend request))

@@ -1348,6 +1348,21 @@ For a new unattended session, choose a registered agent and edit the brief befor
 #+findex: agent-mobile-task-link
 ~agent-mobile-task-start~ is for a task client that starts a session with one gesture. Called with a marker at a task, it does what ~agent-act-on-tasks~ does for a marked task, showing nothing and asking nothing, and returns =(STATE . BUFFER)=, where STATE is =started=, =resumed= or =running=. An optional second argument gives the new session its ~agent-start-settings~. ~agent-mobile-task-link~ returns the one-use link that opens a given session in the Agents app of the same device; the Protean and Tasks apps can ask for one.
 
+#+findex: agent-mobile-task-start-preset
+#+findex: agent-mobile-task-preset
+#+findex: agent-mobile-task-configure
+#+findex: agent-mobile-task-preset-choices
+#+vindex: agent-mobile-task-preset-file
+A task client can keep a /preset/ for the sessions it starts: the agent, its model, its effort and fast mode. ~agent-mobile-task-start-preset~ is ~agent-mobile-task-start~ with that preset, and nothing else applies it, so sessions started from Emacs or from another app are as before. ~agent-mobile-task-preset~ returns it, a plist of =:backend=, =:model=, =:effort= and =:fast= with only what was chosen, and ~agent-mobile-task-configure~ sets it, refusing a model the agent does not have or an effort the model does not have; a setting left =nil= stays as ~agent-act-on-tasks~ has it. ~agent-mobile-task-preset-choices~ returns the preset with what it can be set to, and, given an agent and a model, what those offer. The preset is kept in ~agent-mobile-task-preset-file~.
+
+#+findex: agent-mobile-task-place
+#+findex: agent-mobile-task-session
+#+findex: agent-mobile-task-state
+#+findex: agent-mobile-task-outcome
+#+findex: agent-mobile-task-stop
+#+findex: agent-mobile-task-open
+The rest is what such a client asks about a session, so that it need not know how sessions are kept. ~agent-mobile-task-place~ returns what a session started on a task in a directory depends on (the directory, the account chosen for it and the preset), for a client that refuses to start a session other than the one its user saw. ~agent-mobile-task-session~ returns the live session a task records, and ~agent-mobile-task-state~ its state, =dialog= when it waits at one. A start returns before a session can fail: ~agent-mobile-task-outcome~, given the session and the process it had when it started, says afterwards whether it ended or waits at a dialog, such as the question whether to trust its directory. ~agent-mobile-task-stop~ interrupts a session's turn and leaves it open, and ~agent-mobile-task-open~ is ~agent-mobile-task-link~ with the reason when there is no link to give.
+
 ** Reporting bugs and ideas
 :PROPERTIES:
 :CUSTOM_ID: h:reporting
