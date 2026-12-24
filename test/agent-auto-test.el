@@ -4089,7 +4089,10 @@ the task's text needs approval, and starts no second session."
                  (lambda (&rest arguments)
                    (setq settings (cdr arguments))
                    (should-not agent-start-settings)
-                   (apply start arguments))))
+                   ;; As claude-code.el does, whatever the display actions say.
+                   (let ((buffer (apply start arguments)))
+                     (set-window-buffer (selected-window) buffer)
+                     buffer))))
         (let ((agent-auto-approval-functions (list (lambda () t)))
               (windows (current-window-configuration)))
           (should (equal by-key

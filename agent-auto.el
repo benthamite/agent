@@ -2283,8 +2283,10 @@ echo area; see `agent-auto--show-started' and
 (defun agent-auto--start-unshown (markers approvals)
   "Start a session on the task at each of MARKERS, showing none of them.
 APPROVALS holds the user's approval of each task's text, or nil.  Return
-what came of each, as `agent-auto--start-marked-task' says it."
-  (save-selected-window
+what came of each, as `agent-auto--start-marked-task' says it.
+The windows are put back as well as kept from showing a session, since
+claude-code.el switches the selected one to the session it starts."
+  (save-window-excursion
     (let ((display-buffer-overriding-action
            '(display-buffer-no-window (allow-no-window . t)))
           ;; The backend is then asked for once, not for each task.
