@@ -4087,7 +4087,8 @@ the task's text needs approval, and starts no second session."
                 ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Asked")))
                 ((symbol-function 'agent-auto-test--start-session)
                  (lambda (&rest arguments)
-                   (setq settings agent-start-settings)
+                   (setq settings (cdr arguments))
+                   (should-not agent-start-settings)
                    (apply start arguments))))
         (let ((agent-auto-approval-functions (list (lambda () t)))
               (windows (current-window-configuration)))
@@ -4102,7 +4103,8 @@ the task's text needs approval, and starts no second session."
                               (should (equal (cons 'running (cdr first))
                                              (agent-mobile-task-start
                                               (point-marker)))))))))
-          (should (equal settings '(:effort "low" :fast off)))
+          (should (equal "low" (plist-get settings :effort)))
+          (should (eq 'off (plist-get settings :fast)))
           (should-not agent-start-settings)
           (should (compare-window-configurations
                    windows (current-window-configuration))))))))

@@ -538,15 +538,16 @@ Return the new session buffer."
         (setf (agent-session-id session) resume-id))
       (when account
         (agent-account-sync backend account))
-      (let ((agent-account--starting (and account (cons backend account))))
+      (let ((agent-account--starting (and account (cons backend account)))
+            ;; The first value of a key is the one that counts.
+            (options (if resume-id options (append options agent-start-settings)))
+            ;; A timer can start another session while this one starts.
+            (agent-start-settings nil))
         (agent--watch-start-dialog
          (agent--captured-prompts-follow
           (agent--mark-named
            (apply (agent-backend-start-session (agent-backend backend))
-                  session
-                  (if resume-id options
-                    ;; The first value of a key is the one that counts.
-                    (append options agent-start-settings)))
+                  session options)
            typed))
          initial-prompt)))))
 
